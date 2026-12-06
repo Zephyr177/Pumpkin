@@ -10123,6 +10123,97 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remove_clears_java_client_player_arc_cycle() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use super::Player;
+        use crate::{
+            data::VanillaData,
+            net::{
+                ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+                java::{JavaClient, pending::PendingConnection},
+            },
+        };
+        use arc_swap::ArcSwap;
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_protocol::ConnectionState;
+        use pumpkin_util::GameMode;
+
+        let directory = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: directory
+                .path()
+                .join("world")
+                .to_string_lossy()
+                .into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let (transport, _peer) = tokio::io::duplex(8192);
+        let (read, write) = tokio::io::split(transport);
+        let pending = PendingConnection::from_transport(
+            Box::new(read),
+            Box::new(write),
+            "127.0.0.1:25565".parse()?,
+            0,
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            Arc::downgrade(&server),
+        );
+        let profile = GameProfile {
+            id: Uuid::new_v4(),
+            name: "DisconnectTest".into(),
+            properties: ArcSwap::from_pointee(vec![]),
+            profile_actions: None,
+        };
+        let java_client =
+            JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default());
+        java_client.connection_state.store(ConnectionState::Play);
+        let client = Arc::new(ClientPlatform::Java(java_client));
+        let player = Arc::new(Player::new(
+            client.clone(),
+            profile,
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        client.set_player(player.clone());
+        world.add_player(&player).map_err(std::io::Error::other)?;
+        assert!(
+            client
+                .java()
+                .ok_or("No Java client")?
+                .player
+                .load()
+                .is_some()
+        );
+
+        let weak_player = Arc::downgrade(&player);
+        player.remove().await;
+        server.remove_player(&player);
+        drop(player);
+
+        let retained_after_remove = weak_player.upgrade().is_some();
+        // Break the reproduced cycle on the red run so it cannot leak across tests.
+        client.clear_player();
+        assert!(
+            !retained_after_remove,
+            "Java client retained the player after disconnect",
+        );
+        Ok(())
+    }
+
     #[test]
     fn anti_spam_counter_decay_and_threshold() {
         use std::sync::atomic::{AtomicU32, Ordering};
