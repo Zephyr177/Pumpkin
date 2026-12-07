@@ -411,7 +411,7 @@ async fn resident_plugin_does_not_retain_its_server_through_context() {
             .expect("resident plugin record remains");
         assert!(resident.context.is_none());
         assert!(resident.loader_data.is_some());
-    }
+    };
 
     let server_ref = Arc::downgrade(&server);
     drop(manager);
