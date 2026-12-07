@@ -1279,7 +1279,7 @@ async fn player_permissions_survive_world_transfer_and_clear_on_disconnect() {
     let player = server
         .spawn_simulated_player_with_persistence(
             &overworld,
-            "PermissionLifecycle",
+            "PermCacheTest",
             pumpkin_util::math::vector3::Vector3::new(0.0, 80.0, 0.0),
             pumpkin_util::GameMode::Survival,
             false,
