@@ -295,7 +295,7 @@ fn bounded_trap_code(trap_code: &str) -> String {
 const MAX_CRASH_LOCATION_LEN: usize = 160;
 const MAX_CRASH_LOCATION_FILE_LEN: usize = 96;
 
-fn bounded_crash_location(file: &str, line: usize, column: usize) -> String {
+fn bounded_crash_location(file: &str, line: u32, column: u32) -> String {
     format!(
         "{}:{line}:{column}",
         bounded_prefix(file, MAX_CRASH_LOCATION_FILE_LEN)
