@@ -1149,3 +1149,17 @@ pub fn translate_java(input: TokenStream) -> TokenStream {
 
     expanded.into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::eval_translation_key_expr;
+
+    #[test]
+    fn translation_key_literal_is_returned_as_owned_text() {
+        let expression: syn::Expr = syn::parse_quote!("commands.damage.success %s");
+        let (key, _) = eval_translation_key_expr(&expression)
+            .expect("literal expression should produce a translation key");
+        let owned_key: String = key;
+        assert_eq!(owned_key, "commands.damage.success %s");
+    }
+}
