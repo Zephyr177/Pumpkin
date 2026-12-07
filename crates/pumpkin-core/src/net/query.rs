@@ -114,17 +114,16 @@ async fn handle_packet(
     if let Ok(mut raw_packet) = RawQueryPacket::decode(buf).await {
         match raw_packet.packet_type {
             PacketType::Handshake => {
-                if let Ok(packet) = SHandshake::decode(&mut raw_packet).await {
-                    if let Some(challenge_token) =
+                if let Ok(packet) = SHandshake::decode(&mut raw_packet).await
+                    && let Some(challenge_token) =
                         make_challenge_token(&challenge_secret, addr, unix_time_seconds())
-                    {
-                        let response = CHandshake {
-                            session_id: packet.session_id,
-                            challenge_token,
-                        };
-                        if let Some(encoded) = response.encode() {
-                            let _ = socket.send_to(encoded.as_slice(), addr).await;
-                        }
+                {
+                    let response = CHandshake {
+                        session_id: packet.session_id,
+                        challenge_token,
+                    };
+                    if let Some(encoded) = response.encode() {
+                        let _ = socket.send_to(encoded.as_slice(), addr).await;
                     }
                 }
             }
