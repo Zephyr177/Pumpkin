@@ -1054,12 +1054,14 @@ mod test {
             CommandArgumentBuilder::new("Plugin-Command", "A plugin command")
                 .with_source("test-plugin")
                 .executes(executor)
+                .then(LiteralArgumentBuilder::new("nested").executes(executor))
         };
 
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
         let source = DummySource::dummy();
         assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
         assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
+        assert_eq!(dispatcher.execute_input("plugin-command nested", &source), Ok(1));
 
         dispatcher.deactivate_commands_from_source("test-plugin");
         assert!(
@@ -1074,6 +1076,15 @@ mod test {
         );
 
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
+        let registered_size = dispatcher.tree.size();
+        for _ in 0..10 {
+            dispatcher.deactivate_commands_from_source("test-plugin");
+            dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
+            assert_eq!(dispatcher.tree.size(), registered_size);
+            assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
+            assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
+            assert_eq!(dispatcher.execute_input("plugin-command nested", &source), Ok(1));
+        }
         assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
         assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
         assert_eq!(

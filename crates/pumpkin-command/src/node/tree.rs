@@ -128,37 +128,54 @@ impl<S: CommandSource> Tree<S> {
         NodeId(NonZero::new(self.nodes.len() + 1).expect("expected a non-zero id"))
     }
 
-    /// Helper to attach a given [`AttachedNode`], returning
-    /// its [`NodeId`].
+    /// Adds an attached node and records its global ID.
     fn add(&mut self, node: AttachedNode<S>) -> NodeId {
         let global_id = node.global_id();
         let local_id = self.alloc();
-
-        // Update state variables.
         self.nodes.push(node);
         self.ids_map.insert(global_id, local_id);
-
         local_id
     }
 
-    /// Helper to attach a [`DetachedNode`] irreversibly
-    /// into this [`Tree`], returning the ID of the now attached
-    /// node.
-    fn attach(&mut self, node: DetachedNode<S>) -> NodeId {
-        // First, we decompose this node.
+    /// Attaches a detached node, merging it into a same-named child when present.
+    fn attach(&mut self, parent: NodeId, node: DetachedNode<S>) -> NodeId {
+        let node_name = node.name();
         let node = node.decompose();
 
-        // Add its children to this tree.
+        if let Some(existing) = self[parent].children_ref().get(&node_name).copied() {
+            if let Some(command) = node.owned.command {
+                self[existing].set_command(Some(command));
+            }
+            self.ids_map.insert(node.owned.global_id, existing);
+            for child in node.children.into_values() {
+                self.attach(existing, child);
+            }
+            return existing;
+        }
+
         let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
         for (child_name, child) in node.children {
-            let child_id = self.attach(child);
+            let child_id = self.attach_detached(child);
             children.insert(child_name, child_id);
         }
 
-        // Now create the node to be 'attached'.
-        let node = AttachedNode::from_parts(node.owned, children, node.redirect, node.meta);
+        let attached = AttachedNode::from_parts(node.owned, children, node.redirect, node.meta);
+        let id = self.add(attached);
+        self[parent].children_mut_ref().insert(node_name, id);
+        id
+    }
 
-        self.add(node)
+    /// Attaches a node whose parent is not yet in the tree.
+    fn attach_detached(&mut self, node: DetachedNode<S>) -> NodeId {
+        let node = node.decompose();
+        let mut children = FxHashMap::with_capacity_and_hasher(node.children.len(), FxBuildHasher);
+        for (child_name, child) in node.children {
+            let child_id = self.attach_detached(child);
+            children.insert(child_name, child_id);
+        }
+        let attached = AttachedNode::from_parts(node.owned, children, node.redirect, node.meta);
+        let id = self.add(attached);
+        id
     }
 
     /// Gets the size of this [`Tree`], which is the number of nodes this tree contains.
@@ -181,8 +198,7 @@ impl<S: CommandSource> Tree<S> {
         // First, attach the node to this tree.
         let node = node.into();
         let name = node.meta.literal.to_string();
-        let node = self.attach(node.into());
-        let node = self.add_attached_child(ROOT_NODE_ID, node);
+        let node = self.attach(ROOT_NODE_ID, node.into());
 
         // This is safe as the node ID now points to a `CommandAttachedNode`.
         let node = CommandNodeId(node.0);
@@ -206,47 +222,9 @@ impl<S: CommandSource> Tree<S> {
             "Cannot add a CommandDetachedNode as a child of a non-root node"
         );
 
-        // First, attach the node to this tree.
-        let node = self.attach(node);
-        self.add_attached_child(parent, node)
+        self.attach(parent, node)
     }
 
-    /// Adds an already-attached child to a given node.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the node to be added to a non-root node is a [`CommandAttachedNode`],
-    /// or if the node to be added to a node is a [`RootAttachedNode`],
-    ///
-    /// Essentially, this means that a [`CommandAttachedNode`] must have the root node
-    /// of the tree *as its parent*, and [`RootAttachedNode`] cannot have a parent.
-    fn add_attached_child(&mut self, parent: NodeId, node: NodeId) -> NodeId {
-        assert!(
-            parent == ROOT_NODE_ID || self[node].classification() != NodeClassification::Command,
-            "Cannot add a CommandAttachedNode as a child of a non-root node"
-        );
-
-        let node_name = self[node].name();
-
-        let child = self[parent].children_ref().get(&node_name);
-        if let Some(child) = child {
-            let node_command = self[node].command().clone();
-            let node_children: Vec<NodeId> = self[node].children_ref().values().copied().collect();
-
-            let child = *child;
-            // Merge onto the child.
-            if let Some(command) = node_command {
-                self[child].set_command(Some(command));
-            }
-            for grandchild in node_children {
-                self.add_attached_child(child, grandchild);
-            }
-            child
-        } else {
-            self[parent].children_mut_ref().insert(node_name, node);
-            node
-        }
-    }
 
     /// Gets the children of a given node in the tree.
     #[must_use]
