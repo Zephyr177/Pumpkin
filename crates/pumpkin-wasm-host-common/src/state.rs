@@ -2,6 +2,7 @@ use std::{
     future::Future,
     sync::{Arc, Weak},
 };
+use pumpkin_util::translation::TranslationScope;
 
 use wasmtime::component::{Resource, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
@@ -136,6 +137,8 @@ pub struct PluginHostState {
     pub marketplace_metadata: Option<crate::signature::PumpkinMetadata>,
     /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
     pub native_data_folder: Option<String>,
+    /// Translation overrides owned by this plugin store and removed when it is dropped.
+    pub translations: TranslationScope,
 }
 
 impl Default for PluginHostState {
@@ -163,6 +166,7 @@ impl PluginHostState {
             name: None,
             marketplace_metadata: None,
             native_data_folder: None,
+            translations: TranslationScope::new(),
         }
     }
 

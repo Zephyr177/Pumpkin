@@ -2,7 +2,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     str::FromStr,
-    sync::{LazyLock, Mutex},
+    sync::{atomic::{AtomicU64, Ordering}, LazyLock, Mutex},
 };
 
 /// TODO List
@@ -70,42 +70,139 @@ impl SubstitutionRange {
 
 /// Adds or overrides a single translation entry.
 ///
-/// # Arguments
-/// * `namespace`: The namespace of the translation key.
-/// * `key`: The translation key without namespace.
-/// * `translation`: The localized translation string.
-/// * `locale`: The locale the translation belongs to.
+/// Unscoped additions remain registered for the process lifetime. Use
+/// [`TranslationScope`] when entries belong to an unloadable plugin.
 pub fn add_translation<P: Into<String>>(namespace: P, key: P, translation: P, locale: Locale) {
-    let mut translations = TRANSLATIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let namespaced_key = format!("{}:{}", namespace.into(), key.into()).to_lowercase();
-    translations[locale as usize].insert(namespaced_key, translation.into());
+    add_translation_for_owner(None, namespace, key, translation, locale);
 }
 
 /// Loads translations from a JSON string and registers them under a namespace.
 ///
-/// # Arguments
-/// * `namespace`: The namespace applied to all loaded keys.
-/// * `file_path`: A JSON string containing a flat key-value translation map.
-/// * `locale`: The locale the translations belong to.
+/// Unscoped additions remain registered for the process lifetime. Use
+/// [`TranslationScope::add_translation_file`] when entries belong to an unloadable plugin.
 pub fn add_translation_file<P: Into<String>>(namespace: P, file_path: P, locale: Locale) {
-    let translations_map: HashMap<String, String> =
-        serde_json::from_str(&file_path.into()).unwrap_or_default();
+    let translations_map = parse_translation_file(file_path);
     if translations_map.is_empty() {
-        // TODO: Handle the case where the file is empty or not found properly
         return;
     }
+    add_translation_map(None, namespace.into(), translations_map, locale);
+}
 
-    let mut translations = TRANSLATIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let namespace = namespace.into();
-    for (key, translation) in translations_map {
-        let namespaced_key = format!("{namespace}:{key}").to_lowercase();
-        translations[locale as usize].insert(namespaced_key, translation);
+/// Owns translation overrides for one plugin/store lifetime.
+///
+/// Dropping the scope removes its entries and restores the most recently loaded
+/// remaining override, or the translation that was active before the scope.
+#[derive(Debug)]
+pub struct TranslationScope {
+    id: u64,
+}
+
+impl Default for TranslationScope {
+    fn default() -> Self {
+        Self::new()
     }
 }
+
+impl TranslationScope {
+    #[must_use]
+    pub fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    pub fn add_translation<P: Into<String>>(
+        &self,
+        namespace: P,
+        key: P,
+        translation: P,
+        locale: Locale,
+    ) {
+        add_translation_for_owner(Some(self.id), namespace, key, translation, locale);
+    }
+
+    pub fn add_translation_file<P: Into<String>>(&self, namespace: P, file_path: P, locale: Locale) {
+        let translations_map = parse_translation_file(file_path);
+        if translations_map.is_empty() {
+            return;
+        }
+        add_translation_map(Some(self.id), namespace.into(), translations_map, locale);
+    }
+}
+
+impl Drop for TranslationScope {
+    fn drop(&mut self) {
+        let mut registry = SCOPED_TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut translations = TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for ((locale, key), entry) in registry.entries.iter_mut() {
+            if entry.overrides.iter().any(|(owner, _)| *owner == self.id) {
+                entry.overrides.retain(|(owner, _)| *owner != self.id);
+                if let Some((_, value)) = entry.overrides.last() {
+                    translations[*locale].insert(key.clone(), value.clone());
+                } else if let Some(value) = entry.base.take() {
+                    translations[*locale].insert(key.clone(), value);
+                } else {
+                    translations[*locale].remove(key);
+                }
+            }
+        }
+        registry.entries.retain(|_, entry| !entry.overrides.is_empty());
+    }
+}
+
+fn parse_translation_file<P: Into<String>>(file_path: P) -> HashMap<String, String> {
+    serde_json::from_str(&file_path.into()).unwrap_or_default()
+}
+
+fn add_translation_for_owner<P: Into<String>>(
+    owner: Option<u64>, namespace: P, key: P, translation: P, locale: Locale,
+) {
+    let key = format!("{}:{}", namespace.into(), key.into()).to_lowercase();
+    add_translation_map(owner, String::new(), HashMap::from([(key, translation.into())]), locale);
+}
+
+fn add_translation_map(
+    owner: Option<u64>, namespace: String, entries: HashMap<String, String>, locale: Locale,
+) {
+    let mut registry = SCOPED_TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut translations = TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (key, value) in entries {
+        let key = if namespace.is_empty() && key.contains(':') {
+            key
+        } else {
+            format!("{namespace}:{key}").to_lowercase()
+        };
+        if let Some(owner) = owner {
+            let active = &mut translations[locale as usize];
+            let entry = registry.entries.entry((locale as usize, key.clone())).or_insert_with(|| ScopedEntry {
+                base: active.get(&key).cloned(),
+                overrides: Vec::new(),
+            });
+            entry.overrides.retain(|(existing, _)| *existing != owner);
+            entry.overrides.push((owner, value.clone()));
+            active.insert(key, value);
+        } else if let Some(entry) = registry.entries.get_mut(&(locale as usize, key.clone())) {
+            entry.base = Some(value);
+            if entry.overrides.is_empty() {
+                translations[locale as usize].insert(key, entry.base.clone().unwrap_or_default());
+            }
+        } else {
+            translations[locale as usize].insert(key, value);
+        }
+    }
+}
+
+struct ScopedEntry {
+    base: Option<String>,
+    overrides: Vec<(u64, String)>,
+}
+
+#[derive(Default)]
+struct ScopedRegistry {
+    entries: HashMap<(usize, String), ScopedEntry>,
+}
+
+static SCOPED_TRANSLATIONS: LazyLock<Mutex<ScopedRegistry>> =
+    LazyLock::new(|| Mutex::new(ScopedRegistry::default()));
 
 /// Retrieves a translation for the given key and locale.
 ///
@@ -121,14 +218,11 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = key.to_lowercase();
     translations[locale as usize].get(&key).map_or_else(
-        || {
-            translations[Locale::EnUs as usize]
-                .get(&key)
-                .map_or(key, Clone::clone)
-        },
+        || translations[Locale::EnUs as usize].get(&key).map_or(key, Clone::clone),
         Clone::clone,
     )
 }
+
 
 /// What a `%` in a translation string introduces.
 enum Placeholder {
@@ -732,6 +826,30 @@ mod tests {
         get_translation_text, reorder_substitutions,
     };
     use crate::text::{TextComponent, TextComponentBase, TextContent, style::Style};
+    #[test]
+    fn translation_scope_removes_unique_keys_and_restores_same_key_overrides() {
+        let key = "pumpkin:scope_test_override";
+        let unique_key = "pumpkin:scope_test_unique";
+        let original = get_translation(key, Locale::EnUs);
+        let first = super::TranslationScope::new();
+        first.add_translation("pumpkin", "scope_test_override", "first", Locale::EnUs);
+        first.add_translation("pumpkin", "scope_test_unique", "unique", Locale::EnUs);
+        assert_eq!(get_translation(key, Locale::EnUs), "first");
+        assert_eq!(get_translation(unique_key, Locale::EnUs), "unique");
+
+        let second = super::TranslationScope::new();
+        second.add_translation("pumpkin", "scope_test_override", "second", Locale::EnUs);
+        assert_eq!(get_translation(key, Locale::EnUs), "second");
+
+        drop(second);
+        assert_eq!(get_translation(key, Locale::EnUs), "first");
+        assert_eq!(get_translation(unique_key, Locale::EnUs), "unique");
+
+        drop(first);
+        assert_eq!(get_translation(key, Locale::EnUs), original);
+        assert_eq!(get_translation(unique_key, Locale::EnUs), unique_key);
+    }
+
 
     #[test]
     #[expect(

@@ -1,5 +1,5 @@
 use crate::pumpkin::plugin::{common::Locale as WitLocale, i18n::Host};
-use pumpkin_util::translation::{Locale as UtilLocale, add_translation_file, get_translation};
+use pumpkin_util::translation::{Locale as UtilLocale, get_translation};
 use pumpkin_wasm_host_common::state::PluginHostState;
 use std::str::FromStr;
 
@@ -16,7 +16,7 @@ impl Host for PluginHostState {
         locale: WitLocale,
     ) -> wasmtime::Result<()> {
         let util_locale = wit_to_util_locale(locale);
-        add_translation_file(namespace, json, util_locale);
+        self.translations.add_translation_file(namespace, json, util_locale);
         Ok(())
     }
 }
