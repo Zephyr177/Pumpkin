@@ -99,7 +99,7 @@ fn is_toggled_too_frequently_raw(
 }
 
 fn prune_recent_toggles_for_world(world_id: usize, game_time: u64) {
-    if game_time % RECENT_TOGGLE_TIMER != 0 {
+    if !game_time.is_multiple_of(RECENT_TOGGLE_TIMER) {
         return;
     }
     let mut guard = RECENT_TOGGLES
