@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
+use std::io::Read;
 use std::{env, fs};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use uuid::Uuid;
 
 const USER_CACHE_PATH: &str = "usercache.json";
 const USER_CACHE_MRU_LIMIT: usize = 1000;
+const USER_CACHE_MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct UserCacheEntry {
@@ -44,8 +46,11 @@ impl UserCache {
 
     #[must_use]
     pub fn load() -> Self {
+        Self::from_entries(Self::load_entries())
+    }
+
+    fn from_entries(mut loaded: Vec<UserCacheEntry>) -> Self {
         let mut cache = Self::default();
-        let mut loaded = Self::load_entries();
         loaded.reverse();
         for entry in loaded {
             cache.safe_add(entry);
@@ -54,7 +59,10 @@ impl UserCache {
     }
 
     pub fn save(&self) {
-        let path = Self::path();
+        self.save_to_path(Self::path());
+    }
+
+    fn save_to_path(&self, path: std::path::PathBuf) {
         if let Some(parent) = path.parent()
             && let Err(error) = fs::create_dir_all(parent)
         {
@@ -93,9 +101,7 @@ impl UserCache {
         if let Some(entry) = &profile
             && is_expired(entry.expiration_date)
         {
-            self.profiles_by_uuid.remove(&entry.uuid);
-            self.profiles_by_name
-                .remove(&entry.name.to_ascii_lowercase());
+            self.remove_uuid(entry.uuid);
             needs_save = true;
             profile = None;
         }
@@ -116,7 +122,20 @@ impl UserCache {
     }
 
     pub fn get_by_uuid(&mut self, uuid: Uuid) -> Option<UserCacheEntry> {
+        self.get_by_uuid_with(uuid, Self::save)
+    }
+
+    fn get_by_uuid_with(
+        &mut self,
+        uuid: Uuid,
+        on_expired: impl FnOnce(&Self),
+    ) -> Option<UserCacheEntry> {
         let mut entry = self.profiles_by_uuid.get(&uuid).cloned()?;
+        if is_expired(entry.expiration_date) {
+            self.remove_uuid(uuid);
+            on_expired(self);
+            return None;
+        }
         entry.last_access = self.next_operation();
         self.profiles_by_name
             .insert(entry.name.to_ascii_lowercase(), entry.clone());
@@ -139,10 +158,65 @@ impl UserCache {
     }
 
     fn safe_add(&mut self, mut entry: UserCacheEntry) {
+        self.remove_expired();
+        if is_expired(entry.expiration_date) {
+            return;
+        }
+
+        if let Some(existing) = self.profiles_by_uuid.get(&entry.uuid) {
+            let existing_name = existing.name.to_ascii_lowercase();
+            self.profiles_by_name.remove(&existing_name);
+        }
+        self.profiles_by_uuid.remove(&entry.uuid);
+
+        let lowercase_name = entry.name.to_ascii_lowercase();
+        if let Some(existing) = self.profiles_by_name.remove(&lowercase_name) {
+            self.profiles_by_uuid.remove(&existing.uuid);
+        }
+
         entry.last_access = self.next_operation();
         self.profiles_by_name
-            .insert(entry.name.to_ascii_lowercase(), entry.clone());
+            .insert(lowercase_name, entry.clone());
         self.profiles_by_uuid.insert(entry.uuid, entry);
+        self.evict_to_limit();
+    }
+
+    fn remove_uuid(&mut self, uuid: Uuid) {
+        if let Some(entry) = self.profiles_by_uuid.remove(&uuid) {
+            let lowercase_name = entry.name.to_ascii_lowercase();
+            if self
+                .profiles_by_name
+                .get(&lowercase_name)
+                .is_some_and(|name_entry| name_entry.uuid == uuid)
+            {
+                self.profiles_by_name.remove(&lowercase_name);
+            }
+        }
+    }
+
+    fn remove_expired(&mut self) {
+        let expired: Vec<Uuid> = self
+            .profiles_by_uuid
+            .iter()
+            .filter_map(|(uuid, entry)| is_expired(entry.expiration_date).then_some(*uuid))
+            .collect();
+        for uuid in expired {
+            self.remove_uuid(uuid);
+        }
+    }
+
+    fn evict_to_limit(&mut self) {
+        while self.profiles_by_uuid.len() > USER_CACHE_MRU_LIMIT {
+            let Some(uuid) = self
+                .profiles_by_uuid
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_access)
+                .map(|(uuid, _)| *uuid)
+            else {
+                break;
+            };
+            self.remove_uuid(uuid);
+        }
     }
 
     #[allow(clippy::missing_const_for_fn)]
@@ -159,12 +233,20 @@ impl UserCache {
     }
 
     fn load_entries() -> Vec<UserCacheEntry> {
-        let path = Self::path();
-        let Ok(raw) = fs::read_to_string(path) else {
+        let Ok(file) = fs::File::open(Self::path()) else {
             return Vec::new();
         };
+        Self::load_entries_from_reader(file)
+    }
 
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    fn load_entries_from_reader(reader: impl Read) -> Vec<UserCacheEntry> {
+        let mut raw = Vec::with_capacity(USER_CACHE_MAX_BYTES + 1);
+        let mut reader = reader.take((USER_CACHE_MAX_BYTES + 1) as u64);
+        if reader.read_to_end(&mut raw).is_err() || raw.len() > USER_CACHE_MAX_BYTES {
+            return Vec::new();
+        }
+
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) else {
             return Vec::new();
         };
 
@@ -219,4 +301,114 @@ fn is_expired(expiration_date: OffsetDateTime) -> bool {
 
 fn one_month_from_now() -> OffsetDateTime {
     OffsetDateTime::now_utc() + Duration::days(30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(uuid: Uuid, name: &str, expiration_date: OffsetDateTime) -> UserCacheEntry {
+        UserCacheEntry {
+            uuid,
+            name: name.to_string(),
+            expiration_date,
+            last_access: 0,
+        }
+    }
+
+    #[test]
+    fn repeated_upserts_keep_both_indexes_within_the_mru_limit() {
+        let mut cache = UserCache::default();
+        for index in 0..(USER_CACHE_MRU_LIMIT + 50) {
+            cache.safe_add(entry(
+                Uuid::from_u128(index as u128 + 1),
+                &format!("player{index}"),
+                one_month_from_now(),
+            ));
+        }
+
+        assert_eq!(cache.profiles_by_uuid.len(), USER_CACHE_MRU_LIMIT);
+        assert_eq!(cache.profiles_by_name.len(), USER_CACHE_MRU_LIMIT);
+        assert!(cache.get_by_uuid(Uuid::from_u128(1)).is_none());
+        assert!(cache
+            .get_by_uuid(Uuid::from_u128((USER_CACHE_MRU_LIMIT + 50) as u128))
+            .is_some());
+    }
+
+    #[test]
+    fn changing_a_uuid_name_removes_the_old_name_alias() {
+        let mut cache = UserCache::default();
+        let uuid = Uuid::from_u128(1);
+        cache.safe_add(entry(uuid, "old-name", one_month_from_now()));
+        cache.safe_add(entry(uuid, "new-name", one_month_from_now()));
+
+        assert!(cache.get_by_name("old-name").is_none());
+        assert_eq!(cache.get_by_name("new-name").unwrap().uuid, uuid);
+        assert_eq!(cache.profiles_by_name.len(), 1);
+        assert_eq!(cache.profiles_by_uuid.len(), 1);
+    }
+
+    #[test]
+    fn loading_skips_expired_profiles_without_consuming_the_mru_limit() {
+        let expired_uuid = Uuid::from_u128(1);
+        let current_uuid = Uuid::from_u128(2);
+        let mut cache = UserCache::from_entries(vec![
+            entry(
+                expired_uuid,
+                "expired",
+                OffsetDateTime::now_utc() - Duration::seconds(1),
+            ),
+            entry(current_uuid, "current", one_month_from_now()),
+        ]);
+
+        assert_eq!(cache.profiles_by_uuid.len(), 1);
+        assert_eq!(cache.profiles_by_name.len(), 1);
+        assert!(cache.get_by_uuid(expired_uuid).is_none());
+        assert!(cache.get_by_uuid(current_uuid).is_some());
+    }
+
+    #[test]
+    fn expired_uuid_lookup_removes_both_indexes_and_saves_cleanup() {
+        let mut cache = UserCache::default();
+        let uuid = Uuid::from_u128(1);
+        let expired = entry(uuid, "expired", OffsetDateTime::now_utc() - Duration::seconds(1));
+        cache.profiles_by_name
+            .insert(expired.name.to_ascii_lowercase(), expired.clone());
+        cache.profiles_by_uuid.insert(uuid, expired);
+        let path = std::env::temp_dir().join(format!(
+            "pumpkin-usercache-{}-{}.json",
+            std::process::id(),
+            OffsetDateTime::now_utc().unix_timestamp_nanos(),
+        ));
+
+        assert!(cache
+            .get_by_uuid_with(uuid, |cache| cache.save_to_path(path.clone()))
+            .is_none());
+        assert!(cache.profiles_by_name.is_empty());
+        assert!(cache.profiles_by_uuid.is_empty());
+        let saved = fs::read_to_string(&path).expect("expired lookup should save cleanup");
+        assert_eq!(serde_json::from_str::<Vec<UserCacheEntryDisk>>(&saved).unwrap().len(), 0);
+        fs::remove_file(path).expect("test cache file should be removed");
+    }
+
+    #[test]
+    fn oversized_cache_input_is_rejected_before_parsing() {
+        let entry = UserCacheEntryDisk {
+            uuid: Uuid::from_u128(1),
+            name: "player".to_string(),
+            expires_on: format_cache_date(one_month_from_now()),
+        };
+        let valid_json = serde_json::to_vec(&[entry]).unwrap();
+        let padding_len = USER_CACHE_MAX_BYTES + 1 - valid_json.len();
+        let mut oversized = vec![b' '; padding_len];
+        oversized.extend_from_slice(&valid_json);
+
+        assert_eq!(
+            serde_json::from_slice::<Vec<UserCacheEntryDisk>>(&oversized)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(UserCache::load_entries_from_reader(std::io::Cursor::new(oversized)).is_empty());
+    }
 }
