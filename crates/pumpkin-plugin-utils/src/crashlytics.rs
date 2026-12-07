@@ -876,7 +876,7 @@ mod tests {
             server_version: huge.clone(),
             minecraft_version: Some(huge.clone()),
             os: Some(huge.clone()),
-            arch: Some(huge),
+            arch: Some(huge.clone()),
         };
 
         let bounded_meta = bounded_metadata(&metadata);
