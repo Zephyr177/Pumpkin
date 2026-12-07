@@ -27,9 +27,16 @@ use super::structures::StructurePosition;
 
 const MAX_CACHED_STRUCTURE_STARTS: usize = 4096;
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
+type StructureStartKey = (StructureKeys, i32, i32);
 type CachedStructureStart = Arc<CachedStructureStartEntry>;
+
+enum CachedStructureStartResult {
+    Pending,
+    Ready(Option<StructurePosition>),
+}
+
 struct CachedStructureStartEntry {
-    result: Mutex<Option<Option<StructurePosition>>>,
+    result: Mutex<CachedStructureStartResult>,
 }
 
 /// stronghold lookup.
@@ -62,8 +69,47 @@ pub struct GlobalStructureCache {
 }
 
 struct StructureStartCache {
-    entries: HashMap<(StructureKeys, i32, i32), CachedStructureStart>,
-    eviction_order: VecDeque<(StructureKeys, i32, i32)>,
+    entries: HashMap<StructureStartKey, CachedStructureStart>,
+    eviction_order: VecDeque<StructureStartKey>,
+}
+
+#[must_use]
+fn reserve_structure_start(
+    cache: &mut StructureStartCache,
+    cache_key: StructureStartKey,
+) -> Option<CachedStructureStart> {
+    if let Some(start) = cache.entries.get(&cache_key) {
+        return Some(Arc::clone(start));
+    }
+
+    if cache.entries.len() == MAX_CACHED_STRUCTURE_STARTS {
+        let candidates = cache.eviction_order.len();
+        for _ in 0..candidates {
+            let Some(candidate) = cache.eviction_order.pop_front() else {
+                break;
+            };
+            let in_use = cache
+                .entries
+                .get(&candidate)
+                .is_some_and(|entry| Arc::strong_count(entry) > 1);
+            if in_use {
+                cache.eviction_order.push_back(candidate);
+                continue;
+            }
+            cache.entries.remove(&candidate);
+            break;
+        }
+        if cache.entries.len() == MAX_CACHED_STRUCTURE_STARTS {
+            return None;
+        }
+    }
+
+    let start = Arc::new(CachedStructureStartEntry {
+        result: Mutex::new(CachedStructureStartResult::Pending),
+    });
+    cache.entries.insert(cache_key, Arc::clone(&start));
+    cache.eviction_order.push_back(cache_key);
+    Some(start)
 }
 
 struct StrongholdJob {
@@ -229,54 +275,15 @@ impl GlobalStructureCache {
             .entries
             .get(&cache_key)
             .cloned();
-        let start = if let Some(start) = cached_start {
-            Some(start)
-        } else {
-            let mut cache = cache
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(start) = cache.entries.get(&cache_key) {
-                Some(Arc::clone(start))
-            } else {
-                if cache.entries.len() == MAX_CACHED_STRUCTURE_STARTS {
-                    let mut evicted = false;
-                    let candidates = cache.eviction_order.len();
-                    for _ in 0..candidates {
-                        let Some(candidate) = cache.eviction_order.pop_front() else {
-                            break;
-                        };
-                        let in_use = cache
-                            .entries
-                            .get(&candidate)
-                            .is_some_and(|entry| Arc::strong_count(entry) > 1);
-                        if in_use {
-                            cache.eviction_order.push_back(candidate);
-                        } else {
-                            cache.entries.remove(&candidate);
-                            evicted = true;
-                            break;
-                        }
-                    }
-                    if !evicted {
-                        None
-                    } else {
-                        let start = Arc::new(CachedStructureStartEntry {
-                            result: Mutex::new(None),
-                        });
-                        cache.entries.insert(cache_key, Arc::clone(&start));
-                        cache.eviction_order.push_back(cache_key);
-                        Some(start)
-                    }
-                } else {
-                    let start = Arc::new(CachedStructureStartEntry {
-                        result: Mutex::new(None),
-                    });
-                    cache.entries.insert(cache_key, Arc::clone(&start));
-                    cache.eviction_order.push_back(cache_key);
-                    Some(start)
-                }
-            }
-        };
+        let start = cached_start.map_or_else(
+            || {
+                let mut cache = cache
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                reserve_structure_start(&mut cache, cache_key)
+            },
+            Some,
+        );
 
         let Some(start) = start else {
             return compute();
@@ -285,11 +292,12 @@ impl GlobalStructureCache {
             .result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(result) = cached.as_ref() {
-            return result.clone();
+        match &*cached {
+            CachedStructureStartResult::Ready(result) => return result.clone(),
+            CachedStructureStartResult::Pending => {}
         }
         let result = compute();
-        *cached = Some(result.clone());
+        *cached = CachedStructureStartResult::Ready(result.clone());
         result
     }
     /// Calculates the 128 ring positions matching vanilla Minecraft's
