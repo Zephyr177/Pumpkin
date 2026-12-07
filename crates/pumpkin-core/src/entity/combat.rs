@@ -415,7 +415,7 @@ pub struct CombatEntry {
 #[derive(Default)]
 pub struct CombatTracker {
     entries: Vec<CombatEntry>,
-    last_damage_time: i64,
+    last_damage_world_age: i64,
     combat_start_time: i64,
     combat_end_time: i64,
     in_combat: bool,
@@ -440,7 +440,33 @@ impl CombatTracker {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) {
-        self.recheck_status(current_tick, is_alive);
+        self.record_damage_with_world_age(
+            current_tick,
+            current_tick,
+            is_alive,
+            fall_distance,
+            fall_location,
+            damage_type,
+            damage,
+            source,
+            cause,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_damage_with_world_age(
+        &mut self,
+        current_tick: i64,
+        current_world_age: i64,
+        is_alive: bool,
+        fall_distance: f64,
+        fall_location: FallLocation,
+        damage_type: ResolvedDamageType,
+        damage: f32,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
+        self.recheck_status_with_world_age(current_tick, current_world_age, is_alive);
 
         let attacker = cause.or(source);
         let attacker_id = attacker.map(|e| e.get_entity().entity_id);
@@ -496,7 +522,7 @@ impl CombatTracker {
         };
 
         self.entries.push(entry);
-        self.last_damage_time = current_tick;
+        self.last_damage_world_age = current_world_age;
         self.taking_damage = true;
 
         if !self.in_combat && is_alive && attacker_is_living {
@@ -507,12 +533,23 @@ impl CombatTracker {
     }
 
     pub fn recheck_status(&mut self, current_tick: i64, is_alive: bool) {
+        self.recheck_status_with_world_age(current_tick, current_tick, is_alive);
+    }
+
+    pub(crate) fn recheck_status_with_world_age(
+        &mut self,
+        current_tick: i64,
+        current_world_age: i64,
+        is_alive: bool,
+    ) {
         let reset = if self.in_combat {
             RESET_COMBAT_STATUS_TIME
         } else {
             RESET_DAMAGE_STATUS_TIME
         };
-        if self.taking_damage && (!is_alive || current_tick - self.last_damage_time > reset) {
+        if self.taking_damage
+            && (!is_alive || current_world_age - self.last_damage_world_age > reset)
+        {
             self.taking_damage = false;
             self.in_combat = false;
             self.combat_end_time = current_tick;
@@ -841,8 +878,22 @@ mod tests {
         );
         assert!(weak_identity.upgrade().is_some());
 
-        tracker.recheck_status(RESET_DAMAGE_STATUS_TIME + 1, true);
-        assert!(tracker.entries.is_empty());
+        tracker.record_damage_with_world_age(
+            0,
+            RESET_DAMAGE_STATUS_TIME + 1,
+            true,
+            0.0,
+            FallLocation::Generic,
+            ResolvedDamageType::custom(
+                pumpkin_data::damage::DamageType::GENERIC,
+                "test:next",
+                "next",
+            ),
+            1.0,
+            None,
+            None,
+        );
+        assert_eq!(tracker.entries.len(), 1);
         assert!(weak_identity.upgrade().is_none());
         Ok(())
     }

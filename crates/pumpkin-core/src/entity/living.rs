@@ -4629,6 +4629,7 @@ impl LivingEntity {
 
         if dmg_to_health > 0.0 || absorbed_damage > 0.0 {
             let current_tick = i64::from(self.entity.tick_count.load(Relaxed));
+            let current_world_age = world.get_world_age();
             let fall_location = FallLocation::get_current_fall_location(self, &world);
             let fall_distance = self.entity.fall_distance.load();
 
@@ -4637,8 +4638,9 @@ impl LivingEntity {
                     .combat_tracker
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tracker.record_damage(
+                tracker.record_damage_with_world_age(
                     current_tick,
+                    current_world_age,
                     self.health.load() > 0.0 && !self.dead.load(Relaxed),
                     fall_distance,
                     fall_location,
@@ -4798,8 +4800,9 @@ impl EntityBase for LivingEntity {
             self.combat_tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .recheck_status(
+                .recheck_status_with_world_age(
                     i64::from(self.entity.tick_count.load(Relaxed)),
+                    self.entity.world.load().get_world_age(),
                     self.is_alive(),
                 );
         }
