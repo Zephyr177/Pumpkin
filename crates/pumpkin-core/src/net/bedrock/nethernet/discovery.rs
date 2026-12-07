@@ -196,8 +196,8 @@ impl NetherNetDiscovery {
                     return;
                 };
                 let (candidate_sender, candidate_receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
-                let inserted =
-                    insert_candidate_slot(&mut self.candidates.lock().await, key, candidate_sender);
+                let mut candidates = self.candidates.lock().await;
+                let inserted = insert_candidate_slot(&mut candidates, key, candidate_sender);
                 if !inserted {
                     return;
                 }
