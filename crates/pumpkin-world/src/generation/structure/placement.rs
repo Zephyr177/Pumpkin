@@ -11,8 +11,11 @@ use pumpkin_util::{
     },
 };
 use rayon::prelude::*;
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
+use std::{
+    collections::{HashMap, VecDeque},
+    f64::consts::PI,
+    sync::{Arc, Mutex, Once, OnceLock, RwLock},
+};
 
 use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
 use crate::generation::noise::router::{
