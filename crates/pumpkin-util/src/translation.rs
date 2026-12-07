@@ -88,7 +88,7 @@ pub fn add_translation_file<P: Into<String>>(namespace: P, file_path: P, locale:
     if translations_map.is_empty() {
         return;
     }
-    let namespace = namespace.into();
+    let namespace: String = namespace.into();
     add_translation_map(None, &namespace, translations_map, locale);
 }
 
@@ -136,7 +136,7 @@ impl TranslationScope {
         if translations_map.is_empty() {
             return;
         }
-        let namespace = namespace.into();
+        let namespace: String = namespace.into();
         add_translation_map(Some(self.id), &namespace, translations_map, locale);
     }
 }
