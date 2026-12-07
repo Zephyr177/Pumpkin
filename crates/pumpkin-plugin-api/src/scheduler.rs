@@ -24,34 +24,82 @@ use std::sync::{Arc, Mutex};
 /// interior mutability.
 pub type TaskHandler = Arc<dyn Fn(Server) + Send + Sync>;
 
-pub(crate) struct Task {
+struct Task {
     handler: TaskHandler,
+    kind: TaskKind,
 }
 
-pub(crate) static TASK_HANDLERS: Mutex<LazyTaskHandlers> = Mutex::new(LazyTaskHandlers {
-    handlers: BTreeMap::new(),
-    next_id: 0,
-});
+#[derive(Clone, Copy)]
+enum TaskKind {
+    Delayed,
+    Repeating,
+}
+
+static TASK_HANDLERS: Mutex<LazyTaskHandlers> = Mutex::new(LazyTaskHandlers::new());
 
 pub(crate) struct LazyTaskHandlers {
     handlers: BTreeMap<u32, Task>,
     next_id: u32,
+    by_task: BTreeMap<u32, u32>,
+    by_handler: BTreeMap<u32, u32>,
 }
 
 impl LazyTaskHandlers {
-    /// Registers a new task handler and returns its unique ID.
-    pub fn register(&mut self, handler: TaskHandler) -> u32 {
+    const fn new() -> Self {
+        Self {
+            handlers: BTreeMap::new(),
+            next_id: 0,
+            by_task: BTreeMap::new(),
+            by_handler: BTreeMap::new(),
+        }
+    }
+
+    fn register(&mut self, handler: TaskHandler, kind: TaskKind) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.handlers.insert(id, Task { handler });
+        self.handlers.insert(id, Task { handler, kind });
         id
     }
 
-    /// Returns the task handler for the given ID.
-    #[must_use]
-    pub fn get(&self, id: u32) -> Option<TaskHandler> {
-        self.handlers.get(&id).map(|task| Arc::clone(&task.handler))
+    fn associate_task(&mut self, task_id: u32, handler_id: u32) {
+        if self.handlers.contains_key(&handler_id) {
+            self.by_task.insert(task_id, handler_id);
+            self.by_handler.insert(handler_id, task_id);
+        }
     }
+
+    fn dispatch_handler(&mut self, handler_id: u32) -> Option<TaskHandler> {
+        let kind = self.handlers.get(&handler_id)?.kind;
+        match kind {
+            TaskKind::Delayed => {
+                self.remove_task_for_handler(handler_id);
+                self.handlers.remove(&handler_id).map(|task| task.handler)
+            }
+            TaskKind::Repeating => self
+                .handlers
+                .get(&handler_id)
+                .map(|task| Arc::clone(&task.handler)),
+        }
+    }
+
+    fn cancel_task(&mut self, task_id: u32) -> Option<TaskHandler> {
+        let handler_id = self.by_task.remove(&task_id)?;
+        self.by_handler.remove(&handler_id);
+        self.handlers.remove(&handler_id).map(|task| task.handler)
+    }
+
+    fn remove_task_for_handler(&mut self, handler_id: u32) {
+        if let Some(task_id) = self.by_handler.remove(&handler_id) {
+            self.by_task.remove(&task_id);
+        }
+    }
+}
+
+pub(crate) fn dispatch_task(handler_id: u32) -> Option<TaskHandler> {
+    TASK_HANDLERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .dispatch_handler(handler_id)
 }
 
 /// Extension trait to provide ergonomic task scheduling on `Context` and `Server`.
@@ -119,8 +167,13 @@ where
     let handler_id = TASK_HANDLERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .register(Arc::new(handler));
-    scheduler::schedule_delayed_task(handler_id, delay_ticks)
+        .register(Arc::new(handler), TaskKind::Delayed);
+    let task_id = scheduler::schedule_delayed_task(handler_id, delay_ticks);
+    TASK_HANDLERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .associate_task(task_id, handler_id);
+    task_id
 }
 
 /// Lower-level function to schedule a repeating task.
@@ -132,13 +185,25 @@ where
     let handler_id = TASK_HANDLERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .register(Arc::new(handler));
-    scheduler::schedule_repeating_task(handler_id, delay_ticks, period_ticks)
+        .register(Arc::new(handler), TaskKind::Repeating);
+    let task_id = scheduler::schedule_repeating_task(handler_id, delay_ticks, period_ticks);
+    TASK_HANDLERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .associate_task(task_id, handler_id);
+    task_id
 }
 
 /// Cancels a scheduled task.
 pub fn cancel_task(task_id: u32) {
     scheduler::cancel_task(task_id);
+    let handler = {
+        TASK_HANDLERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel_task(task_id)
+    };
+    drop(handler);
 }
 
 #[cfg(test)]

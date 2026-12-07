@@ -70,7 +70,6 @@ use crate::{
     commands::{COMMAND_HANDLERS, COMMAND_SUGGESTION_HANDLERS},
     events::EVENT_HANDLERS,
     logging::WitSubscriber,
-    scheduler::TASK_HANDLERS,
     text::TextComponent,
 };
 use std::sync::OnceLock;
@@ -326,11 +325,7 @@ impl wit::Guest for Component {
 
     /// WIT entry point — dispatches a scheduled task invocation to the registered handler for `handler_id`.
     fn handle_task(handler_id: u32, server: Server) {
-        let handler = TASK_HANDLERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(handler_id);
-        if let Some(handler) = handler {
+        if let Some(handler) = crate::scheduler::dispatch_task(handler_id) {
             handler(server);
         }
     }
