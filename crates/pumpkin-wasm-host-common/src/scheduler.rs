@@ -1,8 +1,15 @@
+
 use crate::plugin::WasmPlugin;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, Mutex, Weak};
+
+#[derive(Default)]
+struct TaskCancellationState {
+    cancelled: HashSet<TaskId>,
+    in_flight_repeating: HashSet<TaskId>,
+}
 
 pub type TaskId = u32;
 
@@ -37,7 +44,7 @@ impl Ord for ScheduledTask {
 
 pub struct TaskScheduler {
     tasks: Mutex<BinaryHeap<ScheduledTask>>,
-    cancelled_tasks: Mutex<HashSet<TaskId>>,
+    cancellation: Mutex<TaskCancellationState>,
     disabled_plugins: Mutex<Vec<Weak<WasmPlugin>>>,
     next_task_id: std::sync::atomic::AtomicU32,
 }
@@ -53,7 +60,7 @@ impl TaskScheduler {
     pub fn new() -> Self {
         Self {
             tasks: Mutex::new(BinaryHeap::new()),
-            cancelled_tasks: Mutex::new(HashSet::new()),
+            cancellation: Mutex::new(TaskCancellationState::default()),
             disabled_plugins: Mutex::new(Vec::new()),
             next_task_id: std::sync::atomic::AtomicU32::new(0),
         }
@@ -119,10 +126,22 @@ impl TaskScheduler {
     }
 
     pub fn cancel_task(&self, id: TaskId) {
-        self.cancelled_tasks
+        let mut tasks = self
+            .tasks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tasks.iter().any(|task| task.id == id) {
+            tasks.retain(|task| task.id != id);
+            return;
+        }
+
+        let mut cancellation = self
+            .cancellation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cancellation.in_flight_repeating.contains(&id) {
+            cancellation.cancelled.insert(id);
+        }
     }
 
     pub fn disable_plugin(&self, plugin: &Arc<WasmPlugin>) {
@@ -160,8 +179,8 @@ impl TaskScheduler {
                 .tasks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut cancelled = self
-                .cancelled_tasks
+            let mut cancellation = self
+                .cancellation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -173,10 +192,13 @@ impl TaskScheduler {
                 let Some(task) = tasks.pop() else {
                     break;
                 };
-                if cancelled.remove(&task.id) {
+                if cancellation.cancelled.remove(&task.id) {
+                    cancellation.in_flight_repeating.remove(&task.id);
                     continue;
                 }
-
+                if task.period.is_some() {
+                    cancellation.in_flight_repeating.insert(task.id);
+                }
                 tasks_to_run.push(task);
             }
         }
@@ -185,7 +207,18 @@ impl TaskScheduler {
             .disabled_plugins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tasks_to_run.retain(|task| !Self::is_plugin_disabled(&mut disabled_plugins, &task.plugin));
+        let mut cancellation = self
+            .cancellation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks_to_run.retain(|task| {
+            let enabled = !Self::is_plugin_disabled(&mut disabled_plugins, &task.plugin);
+            if !enabled {
+                cancellation.in_flight_repeating.remove(&task.id);
+                cancellation.cancelled.remove(&task.id);
+            }
+            enabled
+        });
         tasks_to_run
     }
 
@@ -194,16 +227,44 @@ impl TaskScheduler {
         let Some(period) = task.period else {
             return;
         };
-        task.next_tick = current_tick + period;
         let mut disabled_plugins = self
             .disabled_plugins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !Self::is_plugin_disabled(&mut disabled_plugins, &task.plugin) {
-            self.tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(task);
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cancellation = self
+            .cancellation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cancellation.in_flight_repeating.remove(&task.id);
+        if cancellation.cancelled.remove(&task.id) {
+            return;
         }
+        if !Self::is_plugin_disabled(&mut disabled_plugins, &task.plugin) {
+            task.next_tick = current_tick + period;
+            tasks.push(task);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TaskScheduler;
+
+    #[test]
+    fn cancelling_unknown_task_does_not_retain_its_id() {
+        let scheduler = TaskScheduler::new();
+
+        scheduler.cancel_task(u32::MAX);
+
+        assert!(scheduler
+            .cancellation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancelled
+            .is_empty());
     }
 }
