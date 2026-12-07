@@ -31,13 +31,13 @@ pub const MAX_RECENT_TOGGLES: usize = 8;
 pub const RESTART_DELAY: u8 = 160;
 pub const TOGGLE_DELAY: u8 = 2;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct TorchKey {
-    world_id: usize,
-    pos: BlockPos,
+#[derive(Default)]
+struct WorldToggleHistory {
+    torches: FxHashMap<BlockPos, Vec<u64>>,
+    last_cleanup_tick: Option<u64>,
 }
 
-static RECENT_TOGGLES: Mutex<Option<FxHashMap<TorchKey, Vec<u64>>>> = Mutex::new(None);
+static RECENT_TOGGLES: Mutex<Option<FxHashMap<usize, WorldToggleHistory>>> = Mutex::new(None);
 
 fn is_toggled_too_frequently(world: &World, pos: BlockPos, add: bool) -> bool {
     let world_id = std::ptr::from_ref(world) as usize;
@@ -51,26 +51,111 @@ fn is_toggled_too_frequently_raw(
     pos: BlockPos,
     add: bool,
 ) -> bool {
-    let key = TorchKey { world_id, pos };
     let mut guard = RECENT_TOGGLES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let map = guard.get_or_insert_with(FxHashMap::default);
-    let toggles = map.entry(key).or_default();
-    toggles.retain(|&time| game_time.saturating_sub(time) <= RECENT_TOGGLE_TIMER);
-    if add {
-        toggles.push(game_time);
+    let Some(worlds) = guard.as_mut() else {
+        if !add {
+            return false;
+        }
+        let mut worlds = FxHashMap::default();
+        let mut history = WorldToggleHistory::default();
+        history.torches.insert(pos, vec![game_time]);
+        worlds.insert(world_id, history);
+        *guard = Some(worlds);
+        return false;
+    };
+    let Some(history) = worlds.get_mut(&world_id) else {
+        if !add {
+            return false;
+        }
+        let mut history = WorldToggleHistory::default();
+        history.torches.insert(pos, vec![game_time]);
+        worlds.insert(world_id, history);
+        return false;
+    };
+
+
+    let burned_out = if let Some(toggles) = history.torches.get_mut(&pos) {
+        toggles.retain(|&time| game_time.saturating_sub(time) <= RECENT_TOGGLE_TIMER);
+        if add {
+            toggles.push(game_time);
+        }
+        let burned_out = toggles.len() >= MAX_RECENT_TOGGLES;
+        if toggles.is_empty() {
+            history.torches.remove(&pos);
+        }
+        burned_out
+    } else {
+        if add {
+            history.torches.insert(pos, vec![game_time]);
+        }
+        false
+    };
+    let remove_world = history.torches.is_empty();
+    if remove_world {
+        worlds.remove(&world_id);
     }
-    toggles.len() >= MAX_RECENT_TOGGLES
+    burned_out
+}
+
+fn prune_recent_toggles_for_world(world_id: usize, game_time: u64) {
+    if game_time % RECENT_TOGGLE_TIMER != 0 {
+        return;
+    }
+    let mut guard = RECENT_TOGGLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(worlds) = guard.as_mut() else {
+        return;
+    };
+    let Some(history) = worlds.get_mut(&world_id) else {
+        return;
+    };
+    if history.last_cleanup_tick == Some(game_time) {
+        return;
+    }
+    history.torches.retain(|_, toggles| {
+        toggles.retain(|&time| game_time.saturating_sub(time) <= RECENT_TOGGLE_TIMER);
+        !toggles.is_empty()
+    });
+    history.last_cleanup_tick = Some(game_time);
+    if history.torches.is_empty() {
+        worlds.remove(&world_id);
+    }
+}
+
+pub(crate) fn cleanup_recent_toggles(world: &World) {
+    prune_recent_toggles_for_world(
+        std::ptr::from_ref(world) as usize,
+        world.get_world_age() as u64,
+    );
+}
+
+pub(crate) fn clear_recent_toggles_for_world(world: &World) {
+    clear_recent_toggles_for_world_raw(std::ptr::from_ref(world) as usize);
+}
+
+fn clear_recent_toggles_for_world_raw(world_id: usize) {
+    let mut guard = RECENT_TOGGLES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(worlds) = guard.as_mut() {
+        worlds.remove(&world_id);
+    }
 }
 
 fn clear_recent_toggles_raw(world_id: usize, pos: BlockPos) {
-    let key = TorchKey { world_id, pos };
     let mut guard = RECENT_TOGGLES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(map) = guard.as_mut() {
-        map.remove(&key);
+    if let Some(worlds) = guard.as_mut()
+        && let Some(history) = worlds.get_mut(&world_id)
+    {
+        history.torches.remove(&pos);
+        if history.torches.is_empty() {
+            worlds.remove(&world_id);
+        }
     }
 }
 
@@ -409,5 +494,70 @@ mod tests {
         );
 
         clear_recent_toggles_raw(world_id, pos);
+    }
+
+    #[test]
+    fn clearing_world_history_releases_all_its_torch_entries() {
+        let world_id = 99998;
+        let other_world_id = 99997;
+        let first = BlockPos::new(1, 64, 1);
+        let second = BlockPos::new(2, 64, 2);
+        is_toggled_too_frequently_raw(world_id, 1, first, true);
+        is_toggled_too_frequently_raw(world_id, 1, second, true);
+        is_toggled_too_frequently_raw(other_world_id, 1, first, true);
+
+        clear_recent_toggles_for_world_raw(world_id);
+
+        assert!(!is_toggled_too_frequently_raw(world_id, 2, first, false));
+        assert!(!is_toggled_too_frequently_raw(world_id, 2, second, false));
+        let guard = RECENT_TOGGLES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let worlds = guard.as_ref().expect("other world's history remains");
+        assert!(!worlds.contains_key(&world_id));
+        assert!(worlds.contains_key(&other_world_id));
+        drop(guard);
+        clear_recent_toggles_for_world_raw(other_world_id);
+    }
+
+    #[test]
+    fn expired_torch_history_is_removed_when_read() {
+        let world_id = 99996;
+        let pos = BlockPos::new(3, 64, 3);
+        clear_recent_toggles_raw(world_id, pos);
+        is_toggled_too_frequently_raw(world_id, 1, pos, true);
+
+        assert!(!is_toggled_too_frequently_raw(world_id, 62, pos, false));
+
+        let guard = RECENT_TOGGLES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!guard
+            .as_ref()
+            .is_some_and(|worlds| worlds.contains_key(&world_id)));
+        drop(guard);
+    }
+
+    #[test]
+    fn periodic_cleanup_expires_untouched_torches_in_one_world() {
+        let world_id = 99995;
+        let stale = BlockPos::new(4, 64, 4);
+        let active = BlockPos::new(5, 64, 5);
+        clear_recent_toggles_for_world_raw(world_id);
+        is_toggled_too_frequently_raw(world_id, 1, stale, true);
+        is_toggled_too_frequently_raw(world_id, 120, active, true);
+        prune_recent_toggles_for_world(world_id, 120);
+
+        let guard = RECENT_TOGGLES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let history = guard
+            .as_ref()
+            .and_then(|worlds| worlds.get(&world_id))
+            .expect("active torch history remains");
+        assert!(!history.torches.contains_key(&stale));
+        assert!(history.torches.contains_key(&active));
+        drop(guard);
+        clear_recent_toggles_for_world_raw(world_id);
     }
 }

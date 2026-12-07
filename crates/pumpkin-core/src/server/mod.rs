@@ -620,6 +620,10 @@ impl Server {
 
         world_to_unload.shutdown().await;
         world_to_unload.unload().await;
+        world_to_unload.level.world_portal.store(Arc::new(None));
+        crate::block::blocks::redstone::redstone_torch::clear_recent_toggles_for_world(
+            &world_to_unload,
+        );
 
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
@@ -1071,6 +1075,10 @@ impl Server {
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
             world.shutdown().await;
+            world.level.world_portal.store(Arc::new(None));
+            crate::block::blocks::redstone::redstone_torch::clear_recent_toggles_for_world(
+                world,
+            );
         }
         let level_data = self.level_info.load();
         // then lets save the world info

@@ -1847,6 +1847,7 @@ impl World {
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
         self.tick_environment();
+        crate::block::blocks::redstone::redstone_torch::cleanup_recent_toggles(self);
         let mut raids = {
             let mut guard = self
                 .raids
@@ -9611,6 +9612,24 @@ mod tests {
         );
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unloading_world_releases_level_portal_reference()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.create_world("portal-cycle-test".to_string(), Dimension::NETHER.clone());
+        let world_ref = Arc::downgrade(&world);
+        drop(world);
+
+        server.unload_world("portal-cycle-test").await?;
+
+        assert!(world_ref.upgrade().is_none());
         Ok(())
     }
 }
