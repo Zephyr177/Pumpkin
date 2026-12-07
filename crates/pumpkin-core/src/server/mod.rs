@@ -620,7 +620,6 @@ impl Server {
 
         world_to_unload.shutdown().await;
         world_to_unload.unload().await;
-        world_to_unload.level.world_portal.store(Arc::new(None));
         crate::block::blocks::redstone::redstone_torch::clear_recent_toggles_for_world(
             &world_to_unload,
         );
