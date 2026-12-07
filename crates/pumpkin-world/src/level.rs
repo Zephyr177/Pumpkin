@@ -49,6 +49,26 @@ use tokio_util::task::TaskTracker;
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
 
+struct ForceTicketGuard<'a> {
+    level: &'a Level,
+    pos: Vector2<i32>,
+}
+
+impl Drop for ForceTicketGuard<'_> {
+    fn drop(&mut self) {
+        let mut lock = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lock.remove_force_ticket(self.pos);
+        lock.send_change();
+        self.level
+            .chunk_listener
+            .remove_closed_single_chunk_listeners(self.pos);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
     Loaded(Vector2<i32>),
@@ -794,21 +814,10 @@ impl Level {
             lock.add_force_ticket(pos);
             lock.send_change();
         };
+        let _ticket = ForceTicketGuard { level: self, pos };
 
-        let chunk = recv
-            .await
-            .unwrap_or_else(|_| ChunkData::empty_sync(pos.x, pos.y));
-
-        {
-            let mut lock = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.remove_force_ticket(pos);
-            lock.send_change();
-        };
-
-        chunk
+        recv.await
+            .unwrap_or_else(|_| ChunkData::empty_sync(pos.x, pos.y))
     }
 
     async fn load_single_entity_chunk(
@@ -1200,6 +1209,41 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn cancelling_pending_chunk_fetch_releases_ticket_and_listener() {
+        let folder = TempDir::new().unwrap();
+        let level = Arc::new(Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        ));
+        let pos = Vector2::new(17, -29);
+        let fetch = tokio::spawn(Arc::clone(&level).fetch_chunk(pos));
+        tokio::task::yield_now().await;
+        assert!(!fetch.is_finished());
+
+        {
+            let loading = level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(loading.ticket.contains_key(&pos));
+        }
+        assert_eq!(level.chunk_listener.single_listener_count(), 1);
+
+        fetch.abort();
+        let _ = fetch.await;
+
+        let loading = level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!loading.ticket.contains_key(&pos));
+        drop(loading);
+        assert_eq!(level.chunk_listener.single_listener_count(), 0);
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {

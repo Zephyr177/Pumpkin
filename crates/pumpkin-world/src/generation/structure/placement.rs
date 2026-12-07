@@ -11,20 +11,23 @@ use pumpkin_util::{
     },
 };
 use rayon::prelude::*;
-use std::f64::consts::PI;
-use std::sync::{Arc, Once, OnceLock};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
 
 use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
 use crate::generation::noise::router::{
     multi_noise_sampler::MultiNoiseSampler, proto_noise_router::ProtoMultiNoiseRouter,
 };
-use dashmap::DashMap;
 use pumpkin_data::structures::StructureKeys;
 
 use super::structures::StructurePosition;
 
+const MAX_CACHED_STRUCTURE_STARTS: usize = 4096;
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
-type CachedStructureStart = Arc<OnceLock<Option<StructurePosition>>>;
+type CachedStructureStart = Arc<CachedStructureStartEntry>;
+struct CachedStructureStartEntry {
+    result: Mutex<Option<Option<StructurePosition>>>,
+}
 
 /// stronghold lookup.
 pub enum StrongholdLayout<'a> {
@@ -52,7 +55,12 @@ pub struct GlobalStructureCache {
     /// A jigsaw structure's placement is fully determined by its start chunk and the
     /// world seed, so it is computed once here instead of being recomputed for every
     /// surrounding chunk whose structure references overlap it.
-    structure_starts: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
+    structure_starts: OnceLock<RwLock<StructureStartCache>>,
+}
+
+struct StructureStartCache {
+    entries: HashMap<(StructureKeys, i32, i32), CachedStructureStart>,
+    eviction_order: VecDeque<(StructureKeys, i32, i32)>,
 }
 
 struct StrongholdJob {
@@ -192,8 +200,8 @@ impl GlobalStructureCache {
         chunks
     }
 
-    /// Returns the memoized structure start for the given structure and start chunk,
-    /// computing it via `compute` on the first request and caching the result.
+    /// Returns the structure start, memoizing it in a bounded FIFO cache.
+    /// If all entries are in use, computes without retaining the result.
     ///
     /// Because a structure's placement depends only on its start chunk and the world
     /// seed, every chunk whose references overlap that structure can reuse the cached
@@ -205,14 +213,224 @@ impl GlobalStructureCache {
         chunk_z: i32,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
-        let cache = self.structure_starts.get_or_init(DashMap::new);
+        let cache = self.structure_starts.get_or_init(|| {
+            RwLock::new(StructureStartCache {
+                entries: HashMap::new(),
+                eviction_order: VecDeque::new(),
+            })
+        });
         let cache_key = (key, chunk_x, chunk_z);
-        let start = cache.get(&cache_key).map_or_else(
-            || cache.entry(cache_key).or_default().value().clone(),
-            |cached| cached.value().clone(),
-        );
-        start.get_or_init(compute).clone()
+        let cached_start = cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(&cache_key)
+            .cloned();
+        let start = if let Some(start) = cached_start {
+            Some(start)
+        } else {
+            let mut cache = cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(start) = cache.entries.get(&cache_key) {
+                Some(Arc::clone(start))
+            } else {
+                if cache.entries.len() == MAX_CACHED_STRUCTURE_STARTS {
+                    let mut evicted = false;
+                    let candidates = cache.eviction_order.len();
+                    for _ in 0..candidates {
+                        let Some(candidate) = cache.eviction_order.pop_front() else {
+                            break;
+                        };
+                        let in_use = cache
+                            .entries
+                            .get(&candidate)
+                            .is_some_and(|entry| Arc::strong_count(entry) > 1);
+                        if in_use {
+                            cache.eviction_order.push_back(candidate);
+                        } else {
+                            cache.entries.remove(&candidate);
+                            evicted = true;
+                            break;
+                        }
+                    }
+                    if !evicted {
+                        None
+                    } else {
+                        let start = Arc::new(CachedStructureStartEntry {
+                            result: Mutex::new(None),
+                        });
+                        cache.entries.insert(cache_key, Arc::clone(&start));
+                        cache.eviction_order.push_back(cache_key);
+                        Some(start)
+                    }
+                } else {
+                    let start = Arc::new(CachedStructureStartEntry {
+                        result: Mutex::new(None),
+                    });
+                    cache.entries.insert(cache_key, Arc::clone(&start));
+                    cache.eviction_order.push_back(cache_key);
+                    Some(start)
+                }
+            }
+        };
+
+        let Some(start) = start else {
+            return compute();
+        };
+        let mut cached = start
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(result) = cached.as_ref() {
+            return result.clone();
+        }
+        let result = compute();
+        *cached = Some(result.clone());
+        result
     }
+[crates/pumpkin-world/src/level.rs#FB10]
+PUT <49:
++struct ForceTicketGuard<'a> {
++    level: &'a Level,
++    pos: Vector2<i32>,
++}
++
++impl Drop for ForceTicketGuard<'_> {
++    fn drop(&mut self) {
++        let mut lock = self
++            .level
++            .chunk_loading
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        lock.remove_force_ticket(self.pos);
++        lock.send_change();
++        self.level
++            .chunk_listener
++            .remove_closed_single_chunk_listeners(self.pos);
++    }
++}
+
+PUT 786.=812:
++    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
++        let recv = self.chunk_listener.add_single_chunk_listener(pos);
++
++        {
++            let mut lock = self
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            lock.add_force_ticket(pos);
++            lock.send_change();
++        };
++        let _ticket = ForceTicketGuard { level: self, pos };
++
++        recv.await
++            .unwrap_or_else(|_| ChunkData::empty_sync(pos.x, pos.y))
++    }
+
+PUT >1233:
++
++    #[tokio::test]
++    async fn cancelling_pending_chunk_fetch_releases_ticket_and_listener() {
++        let folder = TempDir::new().unwrap();
++        let level = Arc::new(Level::from_root_folder(
++            &LevelConfig::default(),
++            folder.path().to_path_buf(),
++            0,
++            Dimension::OVERWORLD,
++        ));
++        let pos = Vector2::new(17, -29);
++        let fetch = tokio::spawn(Arc::clone(&level).fetch_chunk(pos));
++        tokio::task::yield_now().await;
++
++        {
++            let loading = level
++                .chunk_loading
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            assert!(loading.ticket.contains_key(&pos));
++        }
++        assert_eq!(level.chunk_listener.single_listener_count(), 1);
++
++        fetch.abort();
++        let _ = fetch.await;
++
++        let loading = level
++            .chunk_loading
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        assert!(!loading.ticket.contains_key(&pos));
++        drop(loading);
++        assert_eq!(level.chunk_listener.single_listener_count(), 0);
++    }
+[crates/pumpkin-world/src/chunk_system/chunk_listener.rs#48A4]
+PUT >86:
++
++    pub fn remove_closed_single_chunk_listeners(&self, pos: ChunkPos) {
++        self.single
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .retain(|(listener_pos, sender)| *listener_pos != pos || !sender.is_closed());
++    }
++
++    #[cfg(test)]
++    pub(crate) fn single_listener_count(&self) -> usize {
++        self.single
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .len()
++    }
+
+    }
+
+[crates/pumpkin-world/src/level.rs#FB10]
+PUT >809:
++        chunk
++    }
++
++    async fn load_single_entity_chunk(
++        &self,
++        pos: Vector2<i32>,
++    ) -> Result<(SyncEntityChunk, bool), ChunkReadingError> {
++        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
++        self.entity_saver
++            .fetch_chunks(&self.level_folder, &[pos], tx)
++            .await;
++
++        match rx.recv().await {
++            Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
++            Some(LoadedData::Error((_, err))) => Err(err),
++            _ => Err(ChunkReadingError::ChunkNotExist),
++        }
++    }
++
++    fn cache_entity_chunk(&self, pos: Vector2<i32>, chunk: SyncEntityChunk) -> SyncEntityChunk {
++        self.loaded_entity_chunks
++            .entry(pos)
++            .or_insert(chunk)
++            .clone()
++    }
++
++    PLACEHOLDER
+[crates/pumpkin-world/src/chunk_system/chunk_listener.rs#48A4]
+PUT >86:
++
++    pub fn remove_closed_single_chunk_listeners(&self, pos: ChunkPos) {
++        self.single
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .retain(|(listener_pos, sender)| *listener_pos != pos || !sender.is_closed());
++    }
++
++    #[cfg(test)]
++    pub(crate) fn single_listener_count(&self) -> usize {
++        self.single
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .len()
++    }
+
 
     /// Calculates the 128 ring positions matching vanilla Minecraft's
     /// `ChunkGeneratorStructureState.generateRingPositions` exactly.
@@ -707,10 +925,9 @@ mod tests {
     };
 
     use crate::generation::structure::placement::{
-        GlobalStructureCache, apply_frequency_reduction, get_start_chunk_random_spread,
-        is_start_chunk, should_generate_structure,
+        GlobalStructureCache, MAX_CACHED_STRUCTURE_STARTS, apply_frequency_reduction,
+        get_start_chunk_random_spread, is_start_chunk, should_generate_structure,
     };
-
     #[test]
     fn concurrent_structure_requests_share_computation() {
         use std::sync::{
@@ -750,6 +967,136 @@ mod tests {
             },
         );
         assert_eq!(computations.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn structure_start_cache_stays_bounded_across_distinct_chunks() {
+        let cache = GlobalStructureCache::new();
+        for chunk_x in 0..(MAX_CACHED_STRUCTURE_STARTS as i32 + 64) {
+            cache.get_or_compute_structure_start(
+                pumpkin_data::structures::StructureKeys::AncientCity,
+                chunk_x,
+                0,
+                || None,
+            );
+        }
+        let starts = cache.structure_starts.get().unwrap();
+        let starts = starts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(starts.entries.len(), MAX_CACHED_STRUCTURE_STARTS);
+    }
+
+    #[test]
+    fn structure_start_cache_evicts_cold_entries_and_deduplicates_hot_keys() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = GlobalStructureCache::new();
+        for chunk_x in 0..MAX_CACHED_STRUCTURE_STARTS as i32 {
+            cache.get_or_compute_structure_start(
+                pumpkin_data::structures::StructureKeys::AncientCity,
+                chunk_x,
+                0,
+                || None,
+            );
+        }
+        cache.get_or_compute_structure_start(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            0,
+            0,
+            || panic!("cached structure start should be reused"),
+        );
+        let next_key = MAX_CACHED_STRUCTURE_STARTS as i32;
+        cache.get_or_compute_structure_start(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            next_key,
+            0,
+            || None,
+        );
+
+        let entries = cache.structure_starts.get().unwrap();
+        let entries = entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(entries.entries.len(), MAX_CACHED_STRUCTURE_STARTS);
+        assert!(!entries.entries.contains_key(&(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            0,
+            0,
+        )));
+        assert!(entries.entries.contains_key(&(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            1,
+            0,
+        )));
+        drop(entries);
+
+        let computations = AtomicUsize::new(0);
+        let requests = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    requests.wait();
+                    cache.get_or_compute_structure_start(
+                        pumpkin_data::structures::StructureKeys::AncientCity,
+                        next_key + 1,
+                        0,
+                        || {
+                            computations.fetch_add(1, Ordering::Relaxed);
+                            None
+                        },
+                    );
+                });
+            }
+        });
+        assert_eq!(computations.load(Ordering::Relaxed), 1);
+
+        let entries = cache.structure_starts.get().unwrap();
+        let entries = entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(entries.entries.len(), MAX_CACHED_STRUCTURE_STARTS);
+    }
+
+    #[test]
+    fn panicking_structure_start_can_be_retried() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = GlobalStructureCache::new();
+        let computations = AtomicUsize::new(0);
+        let first = catch_unwind(AssertUnwindSafe(|| {
+            cache.get_or_compute_structure_start(
+                pumpkin_data::structures::StructureKeys::AncientCity,
+                0,
+                0,
+                || {
+                    computations.fetch_add(1, Ordering::Relaxed);
+                    panic!("injected structure-start failure")
+                },
+            );
+        }));
+        assert!(first.is_err());
+
+        cache.get_or_compute_structure_start(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            0,
+            0,
+            || {
+                computations.fetch_add(1, Ordering::Relaxed);
+                None
+            },
+        );
+        cache.get_or_compute_structure_start(
+            pumpkin_data::structures::StructureKeys::AncientCity,
+            0,
+            0,
+            || {
+                computations.fetch_add(1, Ordering::Relaxed);
+                None
+            },
+        );
+        assert_eq!(computations.load(Ordering::Relaxed), 2);
     }
 
     #[test]

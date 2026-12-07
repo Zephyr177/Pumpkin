@@ -84,4 +84,19 @@ impl ChunkListener {
             }
         }
     }
+
+    pub fn remove_closed_single_chunk_listeners(&self, pos: ChunkPos) {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(listener_pos, sender)| *listener_pos != pos || !sender.is_closed());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_listener_count(&self) -> usize {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
 }
