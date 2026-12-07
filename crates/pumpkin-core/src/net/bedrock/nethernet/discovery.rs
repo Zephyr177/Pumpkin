@@ -207,9 +207,8 @@ impl NetherNetDiscovery {
                 let candidates = self.candidates.clone();
                 let offer = data.to_owned();
                 let network_id = self.network_id;
-                let _permit = permit;
                 tokio::spawn(async move {
-                    let _permit = _permit;
+                    let permit_guard = permit;
                     let (signal, negotiation_succeeded) = match Box::pin(negotiate(
                         &state,
                         address,
@@ -226,7 +225,7 @@ impl NetherNetDiscovery {
                             (format!("CONNECTERROR {connection_id} 11"), false)
                         }
                     };
-                    drop(_permit);
+                    drop(permit_guard);
                     match encode_message(network_id, sender_id, &signal) {
                         Ok(response) => {
                             if let Err(error) = socket.send_to(&response, address).await {
@@ -247,30 +246,41 @@ impl NetherNetDiscovery {
                 });
             }
             "CANDIDATEADD" => {
-                let Some(candidate) = parse_candidate(data) else {
-                    trace!(%address, sender_id, connection_id, "Dropped oversized NetherNet LAN ICE candidate");
-                    return;
-                };
-                if let Some(sender) = self.candidates.lock().await.get(&key) {
-                    match sender.try_send(candidate) {
-                        Ok(()) => {
-                            trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate")
-                        }
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            trace!(%address, sender_id, connection_id, "Dropped excess NetherNet LAN ICE candidate")
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                            trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN candidate after negotiation ended")
-                        }
-                    }
-                } else {
-                    trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");
-                }
+                self.handle_candidate_add(address, sender_id, connection_id, key, data)
+                    .await;
             }
             signal_type => debug!("Ignoring NetherNet LAN signal {signal_type}"),
         }
     }
 
+    async fn handle_candidate_add(
+        &self,
+        address: SocketAddr,
+        sender_id: u64,
+        connection_id: u64,
+        key: ConnectionKey,
+        data: &str,
+    ) {
+        let Some(candidate) = parse_candidate(data) else {
+            trace!(%address, sender_id, connection_id, "Dropped oversized NetherNet LAN ICE candidate");
+            return;
+        };
+        if let Some(sender) = self.candidates.lock().await.get(&key) {
+            match sender.try_send(candidate) {
+                Ok(()) => {
+                    trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate");
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    trace!(%address, sender_id, connection_id, "Dropped excess NetherNet LAN ICE candidate");
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN candidate after negotiation ended");
+                }
+            }
+        } else {
+            trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");
+        }
+    }
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         self.socket.local_addr()
     }
@@ -574,7 +584,7 @@ mod tests {
         let permits: Vec<_> = (0..MAX_PENDING_NEGOTIATIONS)
             .map(|_| negotiations.clone().try_acquire_owned().unwrap())
             .collect();
-        assert!(negotiations.clone().try_acquire_owned().is_err());
+        assert!(negotiations.try_acquire_owned().is_err());
         drop(permits);
 
         let (sender, _receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
@@ -600,7 +610,7 @@ mod tests {
             let mut slots = candidates.lock().await;
             slots.insert(first_key, first_sender);
             slots.insert(second_key, second_sender);
-        }
+        };
 
         remove_candidate_slot(&candidates, first_key).await;
         let slots = candidates.lock().await;
