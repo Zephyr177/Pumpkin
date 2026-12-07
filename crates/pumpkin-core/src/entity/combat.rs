@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use crate::entity::EntityBase;
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::living::LivingEntity;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{
@@ -12,7 +13,6 @@ use pumpkin_data::{
     sound::{Sound, SoundCategory},
 };
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_data::damage_type::ResolvedDamageType;
 
 use crate::{
     entity::{Entity, player::Player},

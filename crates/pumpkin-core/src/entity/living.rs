@@ -1,3 +1,4 @@
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -19,7 +20,6 @@ use std::sync::atomic::{
     Ordering::{Relaxed, SeqCst},
 };
 use tracing::warn;
-use pumpkin_data::damage_type::ResolvedDamageType;
 use uuid::Uuid;
 
 use super::experience_orb::ExperienceOrbEntity;
@@ -4422,7 +4422,8 @@ impl LivingEntity {
         *self
             .last_damage_type
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resolved_damage_type.clone());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(resolved_damage_type.clone());
         self.last_damage_attacker.store(
             cause
                 .or(source)
@@ -4737,7 +4738,13 @@ impl EntityBase for LivingEntity {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         Self::damage_with_resolved_context(
-            self, caller, amount, damage_type, position, source, cause,
+            self,
+            caller,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
         )
     }
 

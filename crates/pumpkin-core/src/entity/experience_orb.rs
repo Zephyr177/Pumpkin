@@ -350,15 +350,19 @@ impl EntityBase for ExperienceOrbEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.entity.is_invulnerable_to(&damage_type.damage_type, cause) {
+        if self
+            .entity
+            .is_invulnerable_to(&damage_type.damage_type, cause)
+        {
             return false;
         }
 
-        let mut event = crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new_resolved(
-            self.entity.entity_id,
-            damage_type,
-            amount,
-        );
+        let mut event =
+            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new_resolved(
+                self.entity.entity_id,
+                damage_type,
+                amount,
+            );
         if let Some(server) = self.entity.world.load().server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }

@@ -44,7 +44,9 @@ impl ResolvedDamageType {
     pub fn message_id(&self) -> &str {
         self.custom
             .as_ref()
-            .map_or(self.damage_type.message_id, |custom| custom.message_id.as_ref())
+            .map_or(self.damage_type.message_id, |custom| {
+                custom.message_id.as_ref()
+            })
     }
 
     #[must_use]

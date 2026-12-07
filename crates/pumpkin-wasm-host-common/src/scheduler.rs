@@ -1,4 +1,3 @@
-
 use crate::plugin::WasmPlugin;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -125,6 +124,8 @@ impl TaskScheduler {
         id
     }
 
+    /// Cancels pending work and prevents a due repeating task from being requeued.
+    /// A task already returned by `take_due_tasks` may still run once.
     pub fn cancel_task(&self, id: TaskId) {
         let mut tasks = self
             .tasks
@@ -260,11 +261,13 @@ mod tests {
 
         scheduler.cancel_task(u32::MAX);
 
-        assert!(scheduler
-            .cancellation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cancelled
-            .is_empty());
+        assert!(
+            scheduler
+                .cancellation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cancelled
+                .is_empty()
+        );
     }
 }

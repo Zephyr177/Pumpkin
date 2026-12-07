@@ -6,15 +6,15 @@ use crate::errors::error_types::{CommandErrorType, DISPATCHER_PARSE_EXCEPTION};
 use crate::node::attached::AttachedNode;
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
-use pumpkin_data::entity::EntityType;
 pub use pumpkin_data::damage_type::{CustomDamageTypeIdentity, ResolvedDamageType};
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::client::play::SuggestionProviders;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
-use std::sync::RwLock;
 use std::any::Any;
 use std::iter::Iterator;
+use std::sync::RwLock;
 
 pub static ENTITY_TYPE_REGISTRY: &Identifier = &Identifier::vanilla_static("entity_type");
 pub static ENCHANTMENT_REGISTRY: &Identifier = &Identifier::vanilla_static("enchantment");
@@ -437,11 +437,15 @@ mod damage_type_argument_tests {
     use crate::string_reader::StringReader;
 
     #[test]
-    fn vanilla_damage_type_names_still_resolve() -> Result<(), crate::errors::command_syntax_error::CommandSyntaxError> {
+    fn vanilla_damage_type_names_still_resolve()
+    -> Result<(), crate::errors::command_syntax_error::CommandSyntaxError> {
         let mut reader = StringReader::new("arrow");
         let damage_type = ArgumentType::<DummySource>::parse(&DAMAGE_TYPE_ARGUMENT, &mut reader)?;
 
-        assert_eq!(damage_type.damage_type, pumpkin_data::damage::DamageType::ARROW);
+        assert_eq!(
+            damage_type.damage_type,
+            pumpkin_data::damage::DamageType::ARROW
+        );
         assert_eq!(damage_type.message_id(), "arrow");
         assert_eq!(damage_type.resource_id(), None);
         Ok(())

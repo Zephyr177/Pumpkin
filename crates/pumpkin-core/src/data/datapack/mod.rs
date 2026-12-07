@@ -2801,8 +2801,14 @@ mod tests {
     fn only_canonical_vanilla_damage_ids_reuse_generated_numeric_ids() {
         let mut next_custom_id = 51;
 
-        assert_eq!(damage_type_numeric_id("minecraft:arrow", &mut next_custom_id), 0);
-        assert_eq!(damage_type_numeric_id("custom:arrow", &mut next_custom_id), 51);
+        assert_eq!(
+            damage_type_numeric_id("minecraft:arrow", &mut next_custom_id),
+            0
+        );
+        assert_eq!(
+            damage_type_numeric_id("custom:arrow", &mut next_custom_id),
+            51
+        );
         assert_eq!(next_custom_id, 52);
     }
 

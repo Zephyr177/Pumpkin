@@ -155,15 +155,14 @@ pub fn to_damage_type(
             .map_or(DeathMessageType::Default, Into::into),
         exhaustion: def.exhaustion,
         effects: def.effects.map(Into::into),
-        message_id: vanilla_type.map_or(DamageType::GENERIC.message_id, |vanilla| {
-            vanilla.message_id
-        }),
+        message_id: vanilla_type
+            .map_or(DamageType::GENERIC.message_id, |vanilla| vanilla.message_id),
         scaling: def.scaling.into(),
         id: numeric_id,
     };
-    if vanilla_type.is_some_and(|vanilla| {
-        vanilla.id == numeric_id && vanilla.message_id == def.message_id
-    }) {
+    if vanilla_type
+        .is_some_and(|vanilla| vanilla.id == numeric_id && vanilla.message_id == def.message_id)
+    {
         ResolvedDamageType::vanilla(damage_type)
     } else {
         ResolvedDamageType::custom(damage_type, resource_id, def.message_id.clone())
@@ -282,7 +281,10 @@ mod tests {
             damage_type.damage_type.scaling,
             DamageScaling::WhenCausedByLivingNonPlayer
         );
-        assert_eq!(damage_type.damage_type.effects, Some(DamageEffects::Burning));
+        assert_eq!(
+            damage_type.damage_type.effects,
+            Some(DamageEffects::Burning)
+        );
         assert_eq!(
             damage_type.damage_type.death_message_type,
             DeathMessageType::IntentionalGameDesign

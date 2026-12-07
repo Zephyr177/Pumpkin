@@ -13,6 +13,7 @@ pub mod state;
 
 /// Resolves a WIT damage enum while preserving the unchanged host identity.
 /// WIT cannot distinguish an unchanged fallback from an explicit change to the same enum value.
+#[must_use]
 pub fn resolved_damage_type_after_wit_event(
     original: pumpkin_data::damage_type::ResolvedDamageType,
     unchanged: bool,
@@ -99,24 +100,13 @@ mod damage_type_tests {
 
     #[test]
     fn keeps_custom_identity_only_when_wit_representation_is_unchanged() {
-        let original = ResolvedDamageType::custom(
-            DamageType::GENERIC,
-            "custom:bleed",
-            "bleed",
-        );
-        let unchanged = resolved_damage_type_after_wit_event(
-            original.clone(),
-            true,
-            DamageType::GENERIC,
-        );
+        let original = ResolvedDamageType::custom(DamageType::GENERIC, "custom:bleed", "bleed");
+        let unchanged =
+            resolved_damage_type_after_wit_event(original.clone(), true, DamageType::GENERIC);
         assert_eq!(unchanged.resource_id(), Some("custom:bleed"));
         assert_eq!(unchanged.message_id(), "bleed");
 
-        let changed = resolved_damage_type_after_wit_event(
-            original,
-            false,
-            DamageType::ARROW,
-        );
+        let changed = resolved_damage_type_after_wit_event(original, false, DamageType::ARROW);
         assert_eq!(changed.resource_id(), None);
         assert_eq!(changed.message_id(), "arrow");
     }

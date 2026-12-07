@@ -1,5 +1,5 @@
-use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_macros::{Event, cancellable};
 
 /// An event that occurs when an entity takes damage.

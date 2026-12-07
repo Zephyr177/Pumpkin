@@ -8,13 +8,13 @@ use crate::command::argument_builder::{ArgumentBuilder, argument, command, liter
 use crate::command::argument_types::coordinates::vec3::Vec3ArgumentType;
 use crate::command::argument_types::core::float::FloatArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
-use pumpkin_data::damage_type::ResolvedDamageType;
 use crate::command::argument_types::resource::{DAMAGE_TYPE_ARGUMENT, DamageTypeArgument};
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
+use pumpkin_data::damage_type::ResolvedDamageType;
 
 const DESCRIPTION: &str = "Deals damage to entities";
 const PERMISSION: &str = "minecraft:command.damage";
@@ -56,8 +56,14 @@ impl CommandExecutor for DamageLocationExecutor {
         let location =
             Vec3ArgumentType::get_coordinates(context, "location")?.resolve(&context.source);
 
-        let success =
-            target.damage_with_resolved_context(&*target, amount, &damage_type, Some(location), None, None);
+        let success = target.damage_with_resolved_context(
+            &*target,
+            amount,
+            &damage_type,
+            Some(location),
+            None,
+            None,
+        );
 
         send_damage_result(context, success, amount, target.get_display_name())
     }

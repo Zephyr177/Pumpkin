@@ -28,8 +28,8 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
-use pumpkin_data::damage_type::ResolvedDamageType;
 use crate::world::game_event::GameEventContext;
+use pumpkin_data::damage_type::ResolvedDamageType;
 
 mod ai;
 
@@ -439,7 +439,9 @@ impl Mob for ArmadilloEntity {
             if self.can_stay_rolled_up() {
                 self.roll_up();
             }
-        } else if vanilla_damage_type.has_tag(&tag::DamageType::MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES) {
+        } else if vanilla_damage_type
+            .has_tag(&tag::DamageType::MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES)
+        {
             self.roll_out();
         }
     }

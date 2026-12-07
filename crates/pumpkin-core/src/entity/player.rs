@@ -5685,8 +5685,14 @@ impl Player {
         if amount == 0.0 {
             return false;
         }
-        self.living_entity
-            .damage_with_resolved_context(caller, amount, resolved_damage_type, position, source, cause)
+        self.living_entity.damage_with_resolved_context(
+            caller,
+            amount,
+            resolved_damage_type,
+            position,
+            source,
+            cause,
+        )
     }
 
     pub fn damage_generic(&self, amount: f32) -> bool {
@@ -8427,7 +8433,13 @@ impl EntityBase for Player {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         Self::damage_with_resolved_context(
-            self, caller, amount, damage_type, position, source, cause,
+            self,
+            caller,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
         )
     }
 
