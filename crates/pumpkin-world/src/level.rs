@@ -1231,7 +1231,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert!(loading.ticket.contains_key(&pos));
-        }
+        };
         assert_eq!(level.chunk_listener.single_listener_count(), 1);
 
         fetch.abort();
