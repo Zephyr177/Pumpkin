@@ -44,3 +44,40 @@ impl<'a> ServerPacket<'a> for CRecipeBookRemove<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::CRecipeBookRemove;
+    use crate::{ServerPacket, VarInt, ser::ReadingError};
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    #[test]
+    fn read_packet_owns_decoded_recipe_ids() -> Result<(), ReadingError> {
+        let bytes = [1, 0xac, 0x02];
+        let mut payload = bytes.as_slice();
+        let packet = CRecipeBookRemove::read(&mut payload, &JavaMinecraftVersion::V_26_3)?;
+
+        assert!(matches!(&packet.recipes, Cow::Owned(_)));
+        assert_eq!(packet.recipes.as_ref(), &[VarInt(300)]);
+        assert!(payload.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_negative_recipe_count() {
+        let bytes = [0xff, 0xff, 0xff, 0xff, 0x0f];
+        let result = CRecipeBookRemove::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3);
+
+        assert!(matches!(result, Err(ReadingError::TooLarge(_))));
+    }
+
+    #[test]
+    fn rejects_recipe_count_larger_than_remaining_packet_bytes() {
+        let bytes = [2, 0];
+        let result = CRecipeBookRemove::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3);
+
+        assert!(matches!(result, Err(ReadingError::TooLarge(_))));
+    }
+}
