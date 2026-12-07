@@ -994,15 +994,14 @@ impl syn::parse::Parse for TranslateCrossInput {
     }
 }
 
-fn eval_translation_key_expr(expr: &syn::Expr) -> Option<(&'static str, proc_macro2::Span)> {
+fn eval_translation_key_expr(expr: &syn::Expr) -> Option<(String, proc_macro2::Span)> {
     match expr {
         syn::Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(lit_str),
             ..
         }) => {
-            // Leaking string slice here is fine since this runs during compilation inside proc macro
-            let s = Box::leak(lit_str.value().into_boxed_str());
-            Some((s, lit_str.span()))
+            let key = lit_str.value();
+            Some((key, lit_str.span()))
         }
         _ => None,
     }
@@ -1048,7 +1047,7 @@ pub fn translate_cross(input: TokenStream) -> TokenStream {
     } = parse_macro_input!(input as TranslateCrossInput);
 
     if let Some((java_str, span)) = eval_translation_key_expr(&java_expr) {
-        let expected = count_placeholders(java_str);
+        let expected = count_placeholders(&java_str);
         // Java translation keys from generated constants might differ from Bedrock key placeholder formats
         if expected != args.len() && matches!(java_expr, syn::Expr::Lit(_)) {
             return syn::Error::new(
@@ -1066,7 +1065,7 @@ pub fn translate_cross(input: TokenStream) -> TokenStream {
     }
 
     if let Some((bedrock_str, span)) = eval_translation_key_expr(&bedrock_expr) {
-        let expected = count_placeholders(bedrock_str);
+        let expected = count_placeholders(&bedrock_str);
         if expected != args.len() && matches!(bedrock_expr, syn::Expr::Lit(_)) {
             return syn::Error::new(
                 span,
@@ -1124,7 +1123,7 @@ pub fn translate_java(input: TokenStream) -> TokenStream {
     let TranslateJavaInput { java_expr, args } = parse_macro_input!(input as TranslateJavaInput);
 
     if let Some((java_str, span)) = eval_translation_key_expr(&java_expr) {
-        let expected = count_placeholders(java_str);
+        let expected = count_placeholders(&java_str);
         if expected != args.len() {
             return syn::Error::new(
                 span,
