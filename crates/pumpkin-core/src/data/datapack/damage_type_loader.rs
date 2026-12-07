@@ -414,4 +414,30 @@ mod tests {
         assert_eq!(merged[2].entry_id, "custom:bleed");
         assert_eq!(merged[2].data.as_deref(), Some(&[7, 8, 9][..]));
     }
+
+    #[test]
+    fn custom_damage_type_owns_its_message_id_until_dropped() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+
+        let definition = DamageTypeDefinition {
+            message_id: "custom:bleed".to_string(),
+            scaling: DamageScalingWrapper::Never,
+            exhaustion: 0.1,
+            effects: None,
+            death_message_type: None,
+        };
+        let damage_type = to_damage_type(51, &definition);
+        let message_id = damage_type
+            .custom_message_id
+            .as_ref()
+            .ok_or("missing custom message id")?;
+        let weak_message_id = Arc::downgrade(message_id);
+
+        drop(definition);
+        assert!(weak_message_id.upgrade().is_some());
+        assert_eq!(damage_type.message_id(), "custom:bleed");
+        drop(damage_type);
+        assert!(weak_message_id.upgrade().is_none());
+        Ok(())
+    }
 }
