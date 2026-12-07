@@ -1266,3 +1266,48 @@ async fn topological_sort_skips_only_the_broken_plugin() {
         )]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn player_permissions_survive_world_transfer_and_clear_on_disconnect() {
+    let world_directory = tempfile::tempdir().unwrap();
+    let server = test_server(&world_directory, Arc::new(TestLoader::default())).await;
+    let worlds = server.worlds.load();
+    let overworld = Arc::clone(&worlds[0]);
+    let nether = Arc::clone(&worlds[1]);
+    drop(worlds);
+
+    let player = server
+        .spawn_simulated_player_with_persistence(
+            &overworld,
+            "PermissionLifecycle",
+            pumpkin_util::math::vector3::Vector3::new(0.0, 80.0, 0.0),
+            pumpkin_util::GameMode::Survival,
+            false,
+        )
+        .await
+        .unwrap();
+    let player_id = player.player().gameprofile.id;
+    assert!(server
+        .permission_manager
+        .set_permission(player_id, "plugin:test", true)
+        .is_ok());
+
+    player
+        .player()
+        .teleport_world(
+            nether,
+            pumpkin_util::math::vector3::Vector3::new(0.0, 80.0, 0.0),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        server
+            .permission_manager
+            .has_permission_set(&player_id, "plugin:test"),
+        Some(true)
+    );
+
+    player.disconnect().await.unwrap();
+    assert!(!server.permission_manager.attachments.contains_key(&player_id));
+}

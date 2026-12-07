@@ -1,6 +1,9 @@
 use dashmap::DashMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
+const MAX_PERMISSION_NODE_BYTES: usize = 256;
+const MAX_PERMISSION_OWNER_BYTES: usize = 128;
+const MAX_PLAYER_PERMISSION_NODES: usize = 1024;
 
 /// Describes the default behaviour for permissions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +249,10 @@ pub struct PermissionManager {
     pub registry: PermissionRegistry,
     /// Player permission attachments keyed by player UUID.
     pub attachments: DashMap<uuid::Uuid, DashMap<String, bool>>,
+    /// Plugin owner for host-assigned permission nodes.
+    attachment_owners: DashMap<uuid::Uuid, DashMap<String, String>>,
+    /// Serializes assignment ownership updates with namespace cleanup.
+    mutation_lock: std::sync::Mutex<()>,
 }
 
 impl PermissionManager {
@@ -255,6 +262,8 @@ impl PermissionManager {
         Self {
             registry: PermissionRegistry::new(),
             attachments: DashMap::new(),
+            attachment_owners: DashMap::new(),
+            mutation_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -264,6 +273,8 @@ impl PermissionManager {
         Self {
             registry,
             attachments: DashMap::new(),
+            attachment_owners: DashMap::new(),
+            mutation_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -277,9 +288,45 @@ impl PermissionManager {
         self.registry.register_permission_or_panic(permission);
     }
 
-    /// Removes every permission node in a namespace, e.g. a plugin's own nodes on unload.
     pub fn unregister_namespace(&self, namespace: &str) {
+        let _guard = self
+            .mutation_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.registry.unregister_namespace(namespace);
+
+        let owned_nodes: Vec<_> = self
+            .attachment_owners
+            .iter()
+            .flat_map(|entry| {
+                let player_id = *entry.key();
+                entry
+                    .value()
+                    .iter()
+                    .filter(|owner| owner.value() == namespace)
+                    .map(move |owner| (player_id, owner.key().clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        for (player_id, node) in owned_nodes {
+            if let Some(attachment) = self.attachments.get(&player_id) {
+                attachment.remove(&node);
+                let empty = attachment.is_empty();
+                drop(attachment);
+                if empty {
+                    self.attachments.remove(&player_id);
+                }
+            }
+            if let Some(owners) = self.attachment_owners.get(&player_id) {
+                owners.remove(&node);
+                let empty = owners.is_empty();
+                drop(owners);
+                if empty {
+                    self.attachment_owners.remove(&player_id);
+                }
+            }
+        }
     }
 
     /// Retrieves a permission node by its name from the registry.
@@ -303,18 +350,84 @@ impl PermissionManager {
         self.registry.has_permission(node)
     }
 
-    /// Sets a player's explicit permission.
-    pub fn set_permission(&self, player_id: uuid::Uuid, node: impl Into<String>, value: bool) {
-        self.attachments
-            .entry(player_id)
-            .or_default()
-            .insert(node.into(), value);
+    pub fn set_permission(
+        &self,
+        player_id: uuid::Uuid,
+        node: impl Into<String>,
+        value: bool,
+    ) -> Result<(), String> {
+        self.set_permission_with_owner(player_id, node, value, None)
     }
 
-    /// Unsets a player's explicit permission.
+    /// Sets a player's explicit permission with an optional plugin owner.
+    pub fn set_permission_with_owner(
+        &self,
+        player_id: uuid::Uuid,
+        node: impl Into<String>,
+        value: bool,
+        owner: Option<&str>,
+    ) -> Result<(), String> {
+        let node = node.into();
+        if node.len() > MAX_PERMISSION_NODE_BYTES {
+            return Err(format!(
+                "permission node exceeds {MAX_PERMISSION_NODE_BYTES} bytes"
+            ));
+        }
+        if owner.is_some_and(|owner| owner.len() > MAX_PERMISSION_OWNER_BYTES) {
+            return Err(format!(
+                "permission owner exceeds {MAX_PERMISSION_OWNER_BYTES} bytes"
+            ));
+        }
+
+        let _guard = self
+            .mutation_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut attachment = self.attachments.entry(player_id).or_default();
+        if !attachment.contains_key(&node) && attachment.len() >= MAX_PLAYER_PERMISSION_NODES {
+            return Err(format!(
+                "player permission limit of {MAX_PLAYER_PERMISSION_NODES} reached"
+            ));
+        }
+        attachment.insert(node.clone(), value);
+        drop(attachment);
+
+        if let Some(owner) = owner {
+            self.attachment_owners
+                .entry(player_id)
+                .or_default()
+                .insert(node, owner.to_string());
+        } else if let Some(owners) = self.attachment_owners.get(&player_id) {
+            owners.remove(&node);
+            let empty = owners.is_empty();
+            drop(owners);
+            if empty {
+                self.attachment_owners.remove(&player_id);
+            }
+        }
+        Ok(())
+    }
+
     pub fn unset_permission(&self, player_id: &uuid::Uuid, node: &str) {
-        if let Some(player_perms) = self.attachments.get(player_id) {
-            player_perms.remove(node);
+        let _guard = self
+            .mutation_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let dashmap::mapref::entry::Entry::Occupied(attachment) =
+            self.attachments.entry(*player_id)
+        {
+            attachment.get().remove(node);
+            if attachment.get().is_empty() {
+                attachment.remove();
+            }
+        }
+        if let Some(owners) = self.attachment_owners.get(player_id) {
+            owners.remove(node);
+            let empty = owners.is_empty();
+            drop(owners);
+            if empty {
+                self.attachment_owners.remove(player_id);
+            }
         }
     }
 
@@ -326,9 +439,13 @@ impl PermissionManager {
             .and_then(|p| p.get(node).as_deref().copied())
     }
 
-    /// Removes all permission attachments for a player.
     pub fn remove_attachment(&self, player_id: &uuid::Uuid) {
+        let _guard = self
+            .mutation_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.attachments.remove(player_id);
+        self.attachment_owners.remove(player_id);
     }
 
     /// Retrieves all explicitly assigned permissions for a player.
@@ -474,5 +591,134 @@ impl<'de> Deserialize<'de> for PermissionLvl {
                 "Invalid value for OpLevel: {value}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_PERMISSION_NODE_BYTES, MAX_PERMISSION_OWNER_BYTES, MAX_PLAYER_PERMISSION_NODES,
+        PermissionManager,
+    };
+
+    #[test]
+    fn unsetting_permission_removes_only_empty_player_attachment() {
+        let manager = PermissionManager::new();
+        let player_id = uuid::Uuid::new_v4();
+
+        assert!(manager
+            .set_permission(player_id, "plugin:first", true)
+            .is_ok());
+        manager.unset_permission(&player_id, "plugin:first");
+
+        assert!(!manager.attachments.contains_key(&player_id));
+
+        assert!(manager
+            .set_permission(player_id, "plugin:first", true)
+            .is_ok());
+        assert!(manager
+            .set_permission(player_id, "plugin:second", false)
+            .is_ok());
+        manager.unset_permission(&player_id, "plugin:first");
+
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:second"),
+            Some(false)
+        );
+        assert!(manager.attachments.contains_key(&player_id));
+    }
+
+    #[test]
+    fn remove_attachment_clears_player_permissions() {
+        let manager = PermissionManager::new();
+        let player_id = uuid::Uuid::new_v4();
+        assert!(manager
+            .set_permission(player_id, "plugin:permission", true)
+            .is_ok());
+
+        manager.remove_attachment(&player_id);
+
+        assert!(!manager.attachments.contains_key(&player_id));
+        assert_eq!(manager.has_permission_set(&player_id, "plugin:permission"), None);
+    }
+
+    #[test]
+    fn unregister_namespace_removes_owned_nodes_only() {
+        let manager = PermissionManager::new();
+        let player_id = uuid::Uuid::new_v4();
+        assert!(manager
+            .set_permission_with_owner(player_id, "plugin:same", true, Some("plugin_a"))
+            .is_ok());
+        assert!(manager
+            .set_permission_with_owner(player_id, "plugin:other", true, Some("plugin_b"))
+            .is_ok());
+        assert!(manager
+            .set_permission_with_owner(player_id, "plugin:shared", true, Some("plugin_a"))
+            .is_ok());
+        assert!(manager
+            .set_permission_with_owner(player_id, "plugin:shared", false, Some("plugin_b"))
+            .is_ok());
+        assert!(manager
+            .set_permission_with_owner(player_id, "plugin:direct-override", true, Some("plugin_a"))
+            .is_ok());
+        assert!(manager
+            .set_permission(player_id, "plugin:direct-override", false)
+            .is_ok());
+        assert!(manager
+            .set_permission(player_id, "plugin:direct", true)
+            .is_ok());
+
+        manager.unregister_namespace("plugin_a");
+
+        assert_eq!(manager.has_permission_set(&player_id, "plugin:same"), None);
+        assert_eq!(manager.has_permission_set(&player_id, "plugin:other"), Some(true));
+        assert_eq!(manager.has_permission_set(&player_id, "plugin:shared"), Some(false));
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:direct-override"),
+            Some(false)
+        );
+        assert_eq!(manager.has_permission_set(&player_id, "plugin:direct"), Some(true));
+
+        manager.unregister_namespace("plugin_b");
+        assert_eq!(manager.has_permission_set(&player_id, "plugin:shared"), None);
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:direct-override"),
+            Some(false)
+        );
+    }
+    #[test]
+    fn player_permission_assignments_have_input_and_count_bounds() {
+        let manager = PermissionManager::new();
+        let player_id = uuid::Uuid::new_v4();
+
+        assert!(manager
+            .set_permission(player_id, "x".repeat(MAX_PERMISSION_NODE_BYTES + 1), true)
+            .is_err());
+        let oversized_owner = "x".repeat(MAX_PERMISSION_OWNER_BYTES + 1);
+        assert!(manager
+            .set_permission_with_owner(
+                player_id,
+                "plugin:permission",
+                true,
+                Some(&oversized_owner),
+            )
+            .is_err());
+        assert!(!manager.attachments.contains_key(&player_id));
+
+        for index in 0..MAX_PLAYER_PERMISSION_NODES {
+            assert!(manager
+                .set_permission(player_id, format!("plugin:node{index}"), true)
+                .is_ok());
+        }
+        assert!(manager
+            .set_permission(player_id, "plugin:overflow", true)
+            .is_err());
+        assert!(manager
+            .set_permission(player_id, "plugin:node0", false)
+            .is_ok());
+        assert_eq!(
+            manager.attachments.get(&player_id).map(|nodes| nodes.len()),
+            Some(MAX_PLAYER_PERMISSION_NODES)
+        );
     }
 }

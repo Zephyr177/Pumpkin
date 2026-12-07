@@ -1034,7 +1034,9 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
-        // Break the player/client Arc cycle after leave metadata is recorded.
+        // Clear player-scoped permissions after leave handling and before breaking the client link.
+        self.permission_manager
+            .remove_attachment(&player.gameprofile.id);
         player.client.clear_player();
     }
 
