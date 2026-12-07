@@ -18,7 +18,7 @@
 //! through [`events::EventRef`].
 //!
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 pub use registry::LocalBoxFuture;
 
@@ -275,9 +275,44 @@ impl<P: Plugin> ErasedPlugin for P {
     }
 }
 
-static PLUGIN: OnceLock<Arc<dyn ErasedPlugin>> = OnceLock::new();
+struct PluginSlot<T: ?Sized> {
+    plugin: Mutex<Option<Arc<T>>>,
+}
 
-// The plugin is cloned out of the cell, so no borrow of the cell outlives the lookup
+impl<T: ?Sized> PluginSlot<T> {
+    const fn new() -> Self {
+        Self {
+            plugin: Mutex::new(None),
+        }
+    }
+
+    fn get_or_init(&self, initialize: impl FnOnce() -> Arc<T>) -> Arc<T> {
+        let mut current = self
+            .plugin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(current.get_or_insert_with(initialize))
+    }
+
+    fn get(&self) -> Option<Arc<T>> {
+        self.plugin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn clear(&self) {
+        let plugin = self
+            .plugin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(plugin);
+    }
+}
+
+static PLUGIN: PluginSlot<dyn ErasedPlugin> = PluginSlot::new();
+
 fn plugin() -> Arc<dyn ErasedPlugin> {
     #[allow(
         clippy::expect_used,
@@ -285,8 +320,17 @@ fn plugin() -> Arc<dyn ErasedPlugin> {
     )]
     PLUGIN
         .get()
-        .cloned()
         .expect("init-plugin must run before other plugin callbacks")
+}
+
+fn reset_plugin() {
+    PLUGIN.clear();
+    events::clear();
+    commands::clear();
+    scheduler::clear();
+    ai::clear();
+    worldgen::clear();
+    gametest::clear();
 }
 
 /// The functions [`register_plugin!`] forwards every export to, not part of the public API
@@ -329,7 +373,16 @@ pub mod runtime {
     }
 
     pub async fn on_unload(context: Context) -> Result<()> {
-        plugin().on_unload(context).await
+        let result = plugin().on_unload(context).await;
+        super::reset_plugin();
+        result
+    }
+
+    /// Clears the plugin instance and all plugin-owned registries from the native unload hook.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn cleanup_plugin() {
+        super::reset_plugin();
     }
 
     pub async fn handle_event(event_id: u32, server: Server, event: &Event) {
@@ -642,6 +695,35 @@ macro_rules! register_plugin {
             ) {
                 unsafe { $crate::native_wit_rt::set_import_resolver(resolver, ctx) };
             }
+
+            #[cfg(not(target_family = "wasm"))]
+            #[unsafe(export_name = "__pumpkin_native_wit_cleanup")]
+            pub extern "C" fn __pumpkin_native_wit_cleanup() {
+                $crate::runtime::cleanup_plugin();
+            }
         };
     };
+
+}
+#[cfg(test)]
+mod tests {
+    use super::PluginSlot;
+    use std::sync::Arc;
+
+    #[test]
+    fn clearing_plugin_slot_releases_instance_and_allows_reinitialization() {
+        let slot = PluginSlot::new();
+        let instance = Arc::new(1);
+        let weak_instance = Arc::downgrade(&instance);
+        slot.get_or_init(|| Arc::clone(&instance));
+        assert_eq!(slot.get().as_deref(), Some(&1));
+
+        slot.clear();
+        drop(instance);
+
+        assert!(weak_instance.upgrade().is_none());
+        assert!(slot.get().is_none());
+        slot.get_or_init(|| Arc::new(2));
+        assert_eq!(slot.get().as_deref(), Some(&2));
+    }
 }

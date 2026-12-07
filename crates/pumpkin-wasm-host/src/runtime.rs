@@ -1,6 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::{any::Any, fs, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    any::Any,
+    fs,
+    net::SocketAddr,
+    path::Path,
+    sync::Arc,
+};
 use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Linker};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
 
@@ -720,21 +726,16 @@ pub async fn on_load(
 }
 
 pub async fn on_unload(
-    wasm_plugin: &WasmPlugin,
+    wasm_plugin: &Arc<WasmPlugin>,
     context: Arc<Context>,
 ) -> Result<Result<(), String>, wasmtime::Error> {
-    let loaded_plugin = wasm_plugin
-        .store
-        .call(|state| state.plugin.as_ref().and_then(std::sync::Weak::upgrade))
-        .await?;
-
-    if let Some(plugin) = loaded_plugin {
-        plugin.task_scheduler.disable_plugin(&plugin);
-    }
+    // Disable first: store access can fail (for example, after a panic poisoned it), but
+    // repeating tasks must not keep the plugin and scheduler alive after unload starts.
+    wasm_plugin.task_scheduler.disable_plugin(wasm_plugin);
 
     let plugin_instance = wasm_plugin.plugin_instance.clone();
     let api_version = wasm_plugin.api_version;
-    wasm_plugin
+    let shutdown_result = wasm_plugin
         .store
         .shutdown(move |mut guest| {
             Box::pin(async move {
@@ -786,7 +787,90 @@ pub async fn on_unload(
                 }
             })
         })
-        .await
+        .await;
+
+    #[cfg(feature = "v0_2")]
+    {
+        finish_native_unload(shutdown_result, || cleanup_native_v0_2_plugin(wasm_plugin))
+    }
+
+    #[cfg(not(feature = "v0_2"))]
+    {
+        shutdown_result
+    }
+}
+
+#[cfg(feature = "v0_2")]
+static QUARANTINED_NATIVE_LIBRARIES: std::sync::LazyLock<
+    std::sync::Mutex<Vec<Arc<pumpkin_native_wit::libloading::Library>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+#[cfg(feature = "v0_2")]
+fn quarantine_native_library(library: &Arc<pumpkin_native_wit::libloading::Library>) {
+    let mut libraries = QUARANTINED_NATIVE_LIBRARIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !libraries
+        .iter()
+        .any(|retained| Arc::ptr_eq(retained, library))
+    {
+        libraries.push(Arc::clone(library));
+    }
+}
+
+#[cfg(feature = "v0_2")]
+fn cleanup_native_v0_2_plugin(wasm_plugin: &WasmPlugin) -> wasmtime::Result<()> {
+    let Some(plugin) = wasm_plugin
+        .plugin_instance
+        .downcast_ref::<pumpkin_wasm_host_v0_2::Plugin>()
+    else {
+        return Ok(());
+    };
+    let Some(library) = plugin.native_library() else {
+        return Ok(());
+    };
+
+    // Missing this hook means cleanup cannot be proven (for example, an older native library).
+    // Keep the mapping alive rather than letting the manager's later release dlclose it.
+    // SAFETY: The symbol is defined by `register_plugin!` with this exact C ABI.
+    let cleanup = match unsafe {
+        library.get::<unsafe extern "C" fn()>(b"__pumpkin_native_wit_cleanup\0")
+    } {
+        Ok(cleanup) => cleanup,
+        Err(error) => {
+            quarantine_native_library(&library);
+            return Err(wasmtime::Error::msg(format!(
+                "native plugin cleanup hook unavailable; library retained: {error}"
+            )));
+        }
+    };
+    // SAFETY: The plugin and its library remain alive through this call; the hook only releases
+    // plugin-owned state.
+    unsafe { cleanup() };
+    Ok(())
+}
+
+#[cfg(feature = "v0_2")]
+fn finish_native_unload(
+    shutdown_result: Result<Result<(), String>, wasmtime::Error>,
+    cleanup: impl FnOnce() -> wasmtime::Result<()>,
+) -> Result<Result<(), String>, wasmtime::Error> {
+    let cleanup_result = cleanup();
+    match shutdown_result {
+        Err(error) => {
+            if let Err(cleanup_error) = cleanup_result {
+                tracing::warn!(%cleanup_error, "Native plugin cleanup failed after unload error");
+            }
+            Err(error)
+        }
+        Ok(Err(error)) => {
+            if let Err(cleanup_error) = cleanup_result {
+                tracing::warn!(%cleanup_error, "Native plugin cleanup failed after guest unload error");
+            }
+            Ok(Err(error))
+        }
+        Ok(Ok(())) => cleanup_result.map(|()| Ok(())),
+    }
 }
 
 pub async fn handle_ipc_message(
@@ -1050,5 +1134,26 @@ mod tests {
             super::v0_2_api_version("0.2.0"),
             Err(super::PluginInitError::UnsupportedApiVersion(version)) if version.contains("plugin-v0_2")
         ));
+    }
+
+    #[cfg(feature = "v0_2")]
+    #[test]
+    fn native_unload_runs_cleanup_after_store_shutdown_failure() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let cleanup_ran = AtomicBool::new(false);
+        let result = super::finish_native_unload(
+            Err(wasmtime::Error::msg("store shutdown failed")),
+            || {
+                cleanup_ran.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+
+        assert!(cleanup_ran.load(Ordering::SeqCst));
+        assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            Some("store shutdown failed")
+        );
     }
 }

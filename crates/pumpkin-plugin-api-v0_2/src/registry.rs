@@ -63,6 +63,17 @@ impl<T: ?Sized> Registry<T> {
             .entries
             .remove(&id)
     }
+    /// Drops every registered handler while keeping IDs monotonic across plugin lifetimes.
+    pub fn clear(&self) {
+        let entries = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut inner.entries)
+        };
+        drop(entries);
+    }
 }
 
 #[cfg(test)]
@@ -84,5 +95,19 @@ mod tests {
         assert_eq!(registry.get(third).as_deref(), Some(&30));
         assert!(registry.get(u32::MAX).is_none());
         assert!(registry.take(u32::MAX).is_none());
+    }
+    #[test]
+    fn clear_drops_handlers_without_reusing_ids() {
+        let registry = Registry::new();
+        let handler = Arc::new(10);
+        let weak_handler = Arc::downgrade(&handler);
+        let first = registry.register(handler.clone());
+
+        registry.clear();
+        drop(handler);
+
+        assert!(weak_handler.upgrade().is_none());
+        assert!(registry.get(first).is_none());
+        assert!(registry.register(Arc::new(20)) > first);
     }
 }

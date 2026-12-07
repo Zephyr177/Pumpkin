@@ -64,6 +64,15 @@ impl TaskIds {
 
 static TASK_IDS: Mutex<TaskIds> = Mutex::new(TaskIds::new());
 
+pub(crate) fn clear() {
+    TASK_HANDLERS.clear();
+    let mut task_ids = TASK_IDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    task_ids.by_task.clear();
+    task_ids.by_handler.clear();
+}
+
 pub(crate) async fn dispatch(handler_id: u32, server: Server) {
     let Some(handler) = TASK_HANDLERS.get(handler_id) else {
         return;

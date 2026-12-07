@@ -36,6 +36,10 @@ use crate::{
 
 static EVENT_HANDLERS: Registry<dyn ErasedEventHandler> = Registry::new();
 
+pub(crate) fn clear() {
+    EVENT_HANDLERS.clear();
+}
+
 /// The host refused a read or a write of an event
 ///
 /// Reading fails when the event is a different kind than the one asked for, and writing also

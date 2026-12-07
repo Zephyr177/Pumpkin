@@ -30,6 +30,14 @@ static ASYNC_TEST_CALLBACKS: Registry<AsyncTestCallback> = Registry::new();
 static BLOCK_PREDICATES: Registry<BlockPredicate> = Registry::new();
 static ENTITY_PREDICATES: Registry<EntityPredicate> = Registry::new();
 
+pub(crate) fn clear() {
+    VOID_CALLBACKS.clear();
+    TEST_CALLBACKS.clear();
+    ASYNC_TEST_CALLBACKS.clear();
+    BLOCK_PREDICATES.clear();
+    ENTITY_PREDICATES.clear();
+}
+
 /// Registers a synchronous callback that takes no arguments
 ///
 /// The closure cannot await, because the export it backs is synchronous

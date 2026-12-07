@@ -30,6 +30,11 @@ use crate::{
 static COMMAND_HANDLERS: Registry<dyn ErasedCommandHandler> = Registry::new();
 static COMMAND_SUGGESTION_HANDLERS: Registry<dyn ErasedSuggestionHandler> = Registry::new();
 
+pub(crate) fn clear() {
+    COMMAND_HANDLERS.clear();
+    COMMAND_SUGGESTION_HANDLERS.clear();
+}
+
 /// Handles the execution of a registered command
 ///
 /// Attach an implementation with [`Command::execute`] or [`CommandNode::execute`]

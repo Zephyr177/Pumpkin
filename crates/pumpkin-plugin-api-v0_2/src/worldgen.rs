@@ -16,6 +16,10 @@ use crate::{
 
 static CHUNK_GENERATORS: Registry<dyn ErasedChunkGenerator> = Registry::new();
 
+pub(crate) fn clear() {
+    CHUNK_GENERATORS.clear();
+}
+
 /// Custom world generation logic
 ///
 /// Register an implementation with [`register_chunk_generator`]

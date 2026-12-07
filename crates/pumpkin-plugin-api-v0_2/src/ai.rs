@@ -16,6 +16,10 @@ use crate::{
 
 static AI_GOALS: Registry<dyn ErasedAiGoal> = Registry::new();
 
+pub(crate) fn clear() {
+    AI_GOALS.clear();
+}
+
 /// A custom AI goal for mobs
 ///
 /// Register an implementation with [`register_ai_goal`]
