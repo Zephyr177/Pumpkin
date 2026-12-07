@@ -119,7 +119,7 @@ pub const fn from_wit_equipment_slot(
 }
 
 #[must_use]
-pub fn to_wit_damage_type(damage_type: &ResolvedDamageType) -> WitDamageType {
+pub const fn to_wit_damage_type(damage_type: &ResolvedDamageType) -> WitDamageType {
     pumpkin_wasm_host_common::resolved_damage_type_to_wit!(damage_type, WitDamageType)
 }
 
