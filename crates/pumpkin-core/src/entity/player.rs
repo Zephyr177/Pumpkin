@@ -8426,7 +8426,7 @@ impl EntityBase for Player {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        Player::damage_with_resolved_context(
+        Self::damage_with_resolved_context(
             self, caller, amount, damage_type, position, source, cause,
         )
     }

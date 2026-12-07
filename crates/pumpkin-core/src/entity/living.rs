@@ -4736,7 +4736,7 @@ impl EntityBase for LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        LivingEntity::damage_with_resolved_context(
+        Self::damage_with_resolved_context(
             self, caller, amount, damage_type, position, source, cause,
         )
     }

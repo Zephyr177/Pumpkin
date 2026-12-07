@@ -472,7 +472,6 @@ mod tests {
     #[test]
     fn custom_damage_type_owns_its_message_id_until_dropped()
     -> Result<(), Box<dyn std::error::Error>> {
-
         let definition = DamageTypeDefinition {
             message_id: "custom:bleed".to_string(),
             scaling: DamageScalingWrapper::Never,

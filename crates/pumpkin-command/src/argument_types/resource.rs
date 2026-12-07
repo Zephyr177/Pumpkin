@@ -437,17 +437,14 @@ mod damage_type_argument_tests {
     use crate::string_reader::StringReader;
 
     #[test]
-    fn vanilla_damage_type_names_still_resolve() {
+    fn vanilla_damage_type_names_still_resolve() -> Result<(), crate::errors::command_syntax_error::CommandSyntaxError> {
         let mut reader = StringReader::new("arrow");
-        let resolved = ArgumentType::<DummySource>::parse(&DAMAGE_TYPE_ARGUMENT, &mut reader);
+        let damage_type = ArgumentType::<DummySource>::parse(&DAMAGE_TYPE_ARGUMENT, &mut reader)?;
 
-        assert!(resolved.is_ok());
-        let Ok(damage_type) = resolved else {
-            return;
-        };
         assert_eq!(damage_type.damage_type, pumpkin_data::damage::DamageType::ARROW);
         assert_eq!(damage_type.message_id(), "arrow");
         assert_eq!(damage_type.resource_id(), None);
+        Ok(())
     }
 
     #[test]
