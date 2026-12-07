@@ -7,6 +7,7 @@ use crate::{
 use pumpkin_data::packet::clientbound::play::RECIPE_BOOK_REMOVE;
 use pumpkin_macros::java_packet;
 use pumpkin_util::version::JavaMinecraftVersion;
+const MAX_RECIPE_COUNT: usize = crate::MAX_PACKET_DATA_SIZE;
 
 #[java_packet(RECIPE_BOOK_REMOVE)]
 pub struct CRecipeBookRemove<'a> {
@@ -40,7 +41,7 @@ impl<'a> ServerPacket<'a> for CRecipeBookRemove<'a> {
     fn read(bytebuf: &mut &'a [u8], _version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
         let count = usize::try_from(bytebuf.get_var_int()?.0)
             .ok()
-            .filter(|count| *count <= bytebuf.len())
+            .filter(|count| *count <= bytebuf.len() && *count <= MAX_RECIPE_COUNT)
             .ok_or_else(|| {
                 ReadingError::TooLarge("recipe book removal count exceeds remaining packet".into())
             })?;
