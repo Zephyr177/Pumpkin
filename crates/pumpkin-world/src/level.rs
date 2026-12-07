@@ -1220,7 +1220,8 @@ mod tests {
             Dimension::OVERWORLD,
         ));
         let pos = Vector2::new(17, -29);
-        let fetch = tokio::spawn(Arc::clone(&level).fetch_chunk(pos));
+        let fetch_level = Arc::clone(&level);
+        let fetch = tokio::spawn(async move { fetch_level.fetch_chunk(pos).await });
         tokio::task::yield_now().await;
         assert!(!fetch.is_finished());
 
