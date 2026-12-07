@@ -4628,7 +4628,7 @@ impl LivingEntity {
         }
 
         if dmg_to_health > 0.0 || absorbed_damage > 0.0 {
-            let current_tick = world.get_world_age();
+            let current_tick = i64::from(self.entity.tick_count.load(Relaxed));
             let fall_location = FallLocation::get_current_fall_location(self, &world);
             let fall_distance = self.entity.fall_distance.load();
 
@@ -4798,7 +4798,10 @@ impl EntityBase for LivingEntity {
             self.combat_tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .recheck_status(self.entity.world.load().get_world_age(), self.is_alive());
+                .recheck_status(
+                    i64::from(self.entity.tick_count.load(Relaxed)),
+                    self.is_alive(),
+                );
         }
 
         // Only tick movement if the entity is alive. This prevents a dead "corpse"
