@@ -175,8 +175,7 @@ impl UserCache {
         }
 
         entry.last_access = self.next_operation();
-        self.profiles_by_name
-            .insert(lowercase_name, entry.clone());
+        self.profiles_by_name.insert(lowercase_name, entry.clone());
         self.profiles_by_uuid.insert(entry.uuid, entry);
         self.evict_to_limit();
     }
@@ -330,9 +329,11 @@ mod tests {
         assert_eq!(cache.profiles_by_uuid.len(), USER_CACHE_MRU_LIMIT);
         assert_eq!(cache.profiles_by_name.len(), USER_CACHE_MRU_LIMIT);
         assert!(cache.get_by_uuid(Uuid::from_u128(1)).is_none());
-        assert!(cache
-            .get_by_uuid(Uuid::from_u128((USER_CACHE_MRU_LIMIT + 50) as u128))
-            .is_some());
+        assert!(
+            cache
+                .get_by_uuid(Uuid::from_u128((USER_CACHE_MRU_LIMIT + 50) as u128))
+                .is_some()
+        );
     }
 
     #[test]
@@ -371,8 +372,13 @@ mod tests {
     fn expired_uuid_lookup_removes_both_indexes_and_saves_cleanup() {
         let mut cache = UserCache::default();
         let uuid = Uuid::from_u128(1);
-        let expired = entry(uuid, "expired", OffsetDateTime::now_utc() - Duration::seconds(1));
-        cache.profiles_by_name
+        let expired = entry(
+            uuid,
+            "expired",
+            OffsetDateTime::now_utc() - Duration::seconds(1),
+        );
+        cache
+            .profiles_by_name
             .insert(expired.name.to_ascii_lowercase(), expired.clone());
         cache.profiles_by_uuid.insert(uuid, expired);
         let path = std::env::temp_dir().join(format!(
@@ -381,13 +387,20 @@ mod tests {
             OffsetDateTime::now_utc().unix_timestamp_nanos(),
         ));
 
-        assert!(cache
-            .get_by_uuid_with(uuid, |cache| cache.save_to_path(path.clone()))
-            .is_none());
+        assert!(
+            cache
+                .get_by_uuid_with(uuid, |cache| cache.save_to_path(path.clone()))
+                .is_none()
+        );
         assert!(cache.profiles_by_name.is_empty());
         assert!(cache.profiles_by_uuid.is_empty());
         let saved = fs::read_to_string(&path).expect("expired lookup should save cleanup");
-        assert_eq!(serde_json::from_str::<Vec<UserCacheEntryDisk>>(&saved).unwrap().len(), 0);
+        assert_eq!(
+            serde_json::from_str::<Vec<UserCacheEntryDisk>>(&saved)
+                .unwrap()
+                .len(),
+            0
+        );
         fs::remove_file(path).expect("test cache file should be removed");
     }
 

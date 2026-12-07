@@ -1078,9 +1078,7 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
             world.level.world_portal.store(Arc::new(None));
-            crate::block::blocks::redstone::redstone_torch::clear_recent_toggles_for_world(
-                world,
-            );
+            crate::block::blocks::redstone::redstone_torch::clear_recent_toggles_for_world(world);
         }
         let level_data = self.level_info.load();
         // then lets save the world info

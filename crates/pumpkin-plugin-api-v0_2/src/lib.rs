@@ -703,7 +703,6 @@ macro_rules! register_plugin {
             }
         };
     };
-
 }
 #[cfg(test)]
 mod tests {

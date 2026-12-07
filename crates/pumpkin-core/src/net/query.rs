@@ -1,17 +1,17 @@
+use hmac::{Hmac, Mac};
+use pumpkin_protocol::query::{
+    CBasicStatus, CFullStatus, CHandshake, PacketType, RawQueryPacket, SHandshake, SStatusRequest,
+};
+use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_world::CURRENT_MC_VERSION;
+use rand::RngExt;
+use sha2::Sha256;
 use std::{
     ffi::{CString, NulError},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use pumpkin_protocol::query::{
-    CBasicStatus, CFullStatus, CHandshake, PacketType, RawQueryPacket, SHandshake, SStatusRequest,
-};
-use pumpkin_util::text::{TextComponent, color::NamedColor};
-use pumpkin_world::CURRENT_MC_VERSION;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
-use rand::RngExt;
 use tokio::{net::UdpSocket, sync::Semaphore};
 use tracing::{error, info};
 
@@ -57,22 +57,14 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         let socket = socket.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(err) = handle_packet(
-                buf,
-                challenge_secret,
-                server,
-                socket,
-                addr,
-                query_addr,
-            )
-            .await
+            if let Err(err) =
+                handle_packet(buf, challenge_secret, server, socket, addr, query_addr).await
             {
                 error!("Interior 0 bytes found! Cannot encode query response! {err}");
             }
         });
     }
 }
-
 
 const MAX_QUERY_PACKET_TASKS: usize = 128;
 
@@ -96,15 +88,9 @@ fn make_challenge_token(secret: &[u8; 32], address: SocketAddr, issued_at: u64) 
     Some((i32::from_be_bytes(digest[..4].try_into().ok()?) & i32::MAX).max(1))
 }
 
-fn valid_challenge_token(
-    token: i32,
-    address: SocketAddr,
-    secret: &[u8; 32],
-    now: u64,
-) -> bool {
-    (0..CHALLENGE_TTL).any(|age| {
-        make_challenge_token(secret, address, now.saturating_sub(age)) == Some(token)
-    })
+fn valid_challenge_token(token: i32, address: SocketAddr, secret: &[u8; 32], now: u64) -> bool {
+    (0..CHALLENGE_TTL)
+        .any(|age| make_challenge_token(secret, address, now.saturating_sub(age)) == Some(token))
 }
 
 fn unix_time_seconds() -> u64 {
@@ -129,11 +115,9 @@ async fn handle_packet(
         match raw_packet.packet_type {
             PacketType::Handshake => {
                 if let Ok(packet) = SHandshake::decode(&mut raw_packet).await {
-                    if let Some(challenge_token) = make_challenge_token(
-                        &challenge_secret,
-                        addr,
-                        unix_time_seconds(),
-                    ) {
+                    if let Some(challenge_token) =
+                        make_challenge_token(&challenge_secret, addr, unix_time_seconds())
+                    {
                         let response = CHandshake {
                             session_id: packet.session_id,
                             challenge_token,
@@ -241,9 +225,7 @@ async fn handle_packet(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MAX_QUERY_PACKET_TASKS, make_challenge_token, valid_challenge_token,
-    };
+    use super::{MAX_QUERY_PACKET_TASKS, make_challenge_token, valid_challenge_token};
     use std::{net::SocketAddr, sync::Arc};
     use tokio::sync::Semaphore;
 

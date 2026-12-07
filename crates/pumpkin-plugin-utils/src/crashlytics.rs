@@ -97,10 +97,7 @@ fn bounded_metadata(metadata: &PumpkinMetadata) -> PumpkinMetadata {
                 )
             },
         ),
-        wasm_signature_hex: bounded_optional(
-            &metadata.wasm_signature_hex,
-            MAX_METADATA_FIELD_LEN,
-        ),
+        wasm_signature_hex: bounded_optional(&metadata.wasm_signature_hex, MAX_METADATA_FIELD_LEN),
     }
 }
 
@@ -158,9 +155,7 @@ impl std::io::Write for BoundedPayloadWriter {
     }
 }
 
-fn serialize_crash_payload(
-    payload: &CrashReportPayload,
-) -> Result<Vec<u8>, CrashlyticsError> {
+fn serialize_crash_payload(payload: &CrashReportPayload) -> Result<Vec<u8>, CrashlyticsError> {
     let mut writer = BoundedPayloadWriter {
         bytes: Vec::new(),
         oversized: false,
@@ -319,7 +314,9 @@ fn truncate_string_chars(value: &mut String, max_len: usize) {
     }
 }
 
-fn bound_backtrace(mut backtrace: Option<Vec<CrashBacktraceFrame>>) -> Option<Vec<CrashBacktraceFrame>> {
+fn bound_backtrace(
+    mut backtrace: Option<Vec<CrashBacktraceFrame>>,
+) -> Option<Vec<CrashBacktraceFrame>> {
     if let Some(frames) = &mut backtrace {
         frames.truncate(MAX_CRASH_BACKTRACE_FRAMES);
         frames.shrink_to(MAX_CRASH_BACKTRACE_FRAMES);
@@ -698,7 +695,10 @@ mod tests {
 
         assert!(!state.pending_counts.contains_key("expired"));
         assert_eq!(
-            state.pending_counts.get("recent").map(|pending| pending.count),
+            state
+                .pending_counts
+                .get("recent")
+                .map(|pending| pending.count),
             Some(4)
         );
     }
@@ -717,10 +717,8 @@ mod tests {
 
     #[test]
     fn trap_code_is_bounded_before_deduplication_and_payload_creation() {
-        let trap_code = bounded_trap_code(&format!(
-            "{}suffix",
-            "x".repeat(MAX_CRASH_TRAP_CODE_LEN)
-        ));
+        let trap_code =
+            bounded_trap_code(&format!("{}suffix", "x".repeat(MAX_CRASH_TRAP_CODE_LEN)));
 
         assert_eq!(trap_code.len(), MAX_CRASH_TRAP_CODE_LEN);
         assert!(!trap_code.ends_with("suffix"));
@@ -749,7 +747,10 @@ mod tests {
                 Some(MAX_CRASH_BACKTRACE_NAME_LEN)
             );
             assert_eq!(
-                frame.module_name.as_deref().map(|name| name.chars().count()),
+                frame
+                    .module_name
+                    .as_deref()
+                    .map(|name| name.chars().count()),
                 Some(MAX_CRASH_BACKTRACE_NAME_LEN)
             );
         }
@@ -769,9 +770,11 @@ mod tests {
             "{} pmk_12345678901234567890",
             "h".repeat(MAX_CRASH_CONTEXT_LEN - 5)
         );
-        assert!(!bounded_crash_context(&boundary_secret)
-            .unwrap_or_default()
-            .contains("pmk_"));
+        assert!(
+            !bounded_crash_context(&boundary_secret)
+                .unwrap_or_default()
+                .contains("pmk_")
+        );
         assert!(!scrub_crash_pii(&boundary_secret, MAX_CRASH_CONTEXT_LEN).contains("pmk_"));
     }
 
@@ -885,18 +888,22 @@ mod tests {
 
         let mut oversized_signature = metadata.clone();
         oversized_signature.wasm_signature_hex = Some(huge.clone());
-        assert!(bounded_metadata(&oversized_signature)
-            .wasm_signature_hex
-            .unwrap()
-            .chars()
-            .count()
-            <= MAX_METADATA_FIELD_LEN);
+        assert!(
+            bounded_metadata(&oversized_signature)
+                .wasm_signature_hex
+                .unwrap()
+                .chars()
+                .count()
+                <= MAX_METADATA_FIELD_LEN
+        );
         assert!(bounded_meta.plugin_name.chars().count() <= MAX_METADATA_FIELD_LEN);
         assert!(bounded_meta.marketplace_url.chars().count() <= MAX_METADATA_URL_LEN);
         assert!(bounded_meta.issued_at.chars().count() <= MAX_METADATA_FIELD_LEN * 2 + 1);
         assert!(bounded_env.server_type.chars().count() <= MAX_ENVIRONMENT_FIELD_LEN);
         assert!(bounded_env.server_version.chars().count() <= MAX_ENVIRONMENT_FIELD_LEN);
-        assert!(bounded_env.minecraft_version.unwrap().chars().count() <= MAX_ENVIRONMENT_FIELD_LEN);
+        assert!(
+            bounded_env.minecraft_version.unwrap().chars().count() <= MAX_ENVIRONMENT_FIELD_LEN
+        );
         assert_eq!(
             CrashReporter::resolve_crash_endpoint(&metadata.marketplace_url),
             format!("{}/v1/crash", metadata.marketplace_url)
@@ -919,7 +926,10 @@ mod tests {
         let result = read_pending_crash(&path);
         let _ = std::fs::remove_file(path);
 
-        assert!(matches!(result, Err(CrashlyticsError::PendingCrashTooLarge)));
+        assert!(matches!(
+            result,
+            Err(CrashlyticsError::PendingCrashTooLarge)
+        ));
     }
 
     #[test]

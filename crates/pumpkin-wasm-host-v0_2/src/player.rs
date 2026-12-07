@@ -1287,12 +1287,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
 
         server
             .permission_manager
-            .set_permission_with_owner(
-                player.gameprofile.id,
-                node,
-                value,
-                self.name.as_deref(),
-            )
+            .set_permission_with_owner(player.gameprofile.id, node, value, self.name.as_deref())
             .map_err(wasmtime::Error::msg)?;
 
         Ok(())

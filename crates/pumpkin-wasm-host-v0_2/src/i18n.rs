@@ -16,7 +16,8 @@ impl Host for PluginHostState {
         locale: WitLocale,
     ) -> wasmtime::Result<()> {
         let util_locale = wit_to_util_locale(locale);
-        self.translations.add_translation_file(namespace, json, util_locale);
+        self.translations
+            .add_translation_file(namespace, json, util_locale);
         Ok(())
     }
 }

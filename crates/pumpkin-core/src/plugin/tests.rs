@@ -1287,10 +1287,12 @@ async fn player_permissions_survive_world_transfer_and_clear_on_disconnect() {
         .await
         .unwrap();
     let player_id = player.player().gameprofile.id;
-    assert!(server
-        .permission_manager
-        .set_permission(player_id, "plugin:test", true)
-        .is_ok());
+    assert!(
+        server
+            .permission_manager
+            .set_permission(player_id, "plugin:test", true)
+            .is_ok()
+    );
 
     player
         .player()
@@ -1309,5 +1311,10 @@ async fn player_permissions_survive_world_transfer_and_clear_on_disconnect() {
     );
 
     player.disconnect().await.unwrap();
-    assert!(!server.permission_manager.attachments.contains_key(&player_id));
+    assert!(
+        !server
+            .permission_manager
+            .attachments
+            .contains_key(&player_id)
+    );
 }

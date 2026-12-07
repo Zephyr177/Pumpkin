@@ -75,7 +75,6 @@ fn is_toggled_too_frequently_raw(
         return false;
     };
 
-
     let burned_out = if let Some(toggles) = history.torches.get_mut(&pos) {
         toggles.retain(|&time| game_time.saturating_sub(time) <= RECENT_TOGGLE_TIMER);
         if add {
@@ -532,9 +531,11 @@ mod tests {
         let guard = RECENT_TOGGLES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(!guard
-            .as_ref()
-            .is_some_and(|worlds| worlds.contains_key(&world_id)));
+        assert!(
+            !guard
+                .as_ref()
+                .is_some_and(|worlds| worlds.contains_key(&world_id))
+        );
         drop(guard);
     }
 

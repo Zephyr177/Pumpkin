@@ -225,7 +225,6 @@ impl<S: CommandSource> Tree<S> {
         self.attach(parent, node)
     }
 
-
     /// Gets the children of a given node in the tree.
     #[must_use]
     pub fn get_children(&self, node: NodeId) -> Vec<NodeId> {

@@ -361,7 +361,6 @@ impl PluginManager {
                 plugin.metadata.clone(),
                 plugin.path.clone(),
             );
-
         };
 
         // Nothing frees a claimed record but this unload, so it runs on even if the caller is

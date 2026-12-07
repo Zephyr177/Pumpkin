@@ -19,7 +19,7 @@ use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use sha2::{Digest, Sha256};
 use tokio::{
     net::UdpSocket,
-    sync::{mpsc, Mutex, Semaphore},
+    sync::{Mutex, Semaphore, mpsc},
 };
 use tracing::{debug, trace, warn};
 use webrtc::peer_connection::RTCIceCandidateInit;
@@ -78,10 +78,12 @@ fn parse_candidate(data: &str) -> Option<RTCIceCandidateInit> {
     if data.len() > MAX_ICE_CANDIDATE_BYTES {
         return None;
     }
-    Some(serde_json::from_str(data).unwrap_or_else(|_| RTCIceCandidateInit {
-        candidate: data.to_owned(),
-        ..Default::default()
-    }))
+    Some(
+        serde_json::from_str(data).unwrap_or_else(|_| RTCIceCandidateInit {
+            candidate: data.to_owned(),
+            ..Default::default()
+        }),
+    )
 }
 
 impl NetherNetDiscovery {
@@ -194,11 +196,8 @@ impl NetherNetDiscovery {
                     return;
                 };
                 let (candidate_sender, candidate_receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
-                let inserted = insert_candidate_slot(
-                    &mut self.candidates.lock().await,
-                    key,
-                    candidate_sender,
-                );
+                let inserted =
+                    insert_candidate_slot(&mut self.candidates.lock().await, key, candidate_sender);
                 if !inserted {
                     return;
                 }
@@ -219,10 +218,9 @@ impl NetherNetDiscovery {
                     ))
                     .await
                     {
-                        Ok((answer, _session)) => (
-                            format!("CONNECTRESPONSE {connection_id} {answer}"),
-                            true,
-                        ),
+                        Ok((answer, _session)) => {
+                            (format!("CONNECTRESPONSE {connection_id} {answer}"), true)
+                        }
                         Err(error) => {
                             warn!("NetherNet LAN negotiation with {address} failed: {error}");
                             (format!("CONNECTERROR {connection_id} 11"), false)
@@ -255,9 +253,15 @@ impl NetherNetDiscovery {
                 };
                 if let Some(sender) = self.candidates.lock().await.get(&key) {
                     match sender.try_send(candidate) {
-                        Ok(()) => trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate"),
-                        Err(mpsc::error::TrySendError::Full(_)) => trace!(%address, sender_id, connection_id, "Dropped excess NetherNet LAN ICE candidate"),
-                        Err(mpsc::error::TrySendError::Closed(_)) => trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN candidate after negotiation ended"),
+                        Ok(()) => {
+                            trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate")
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            trace!(%address, sender_id, connection_id, "Dropped excess NetherNet LAN ICE candidate")
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN candidate after negotiation ended")
+                        }
                     }
                 } else {
                     trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");

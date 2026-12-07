@@ -1,8 +1,8 @@
+use pumpkin_util::translation::TranslationScope;
 use std::{
     future::Future,
     sync::{Arc, Weak},
 };
-use pumpkin_util::translation::TranslationScope;
 
 use wasmtime::component::{Resource, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};

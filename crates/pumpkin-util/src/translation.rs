@@ -2,7 +2,10 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     str::FromStr,
-    sync::{atomic::{AtomicU64, Ordering}, LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// TODO List
@@ -108,7 +111,9 @@ impl TranslationScope {
     #[must_use]
     pub fn new() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        Self { id: NEXT_ID.fetch_add(1, Ordering::Relaxed) }
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     pub fn add_translation<P: Into<String>>(
@@ -121,7 +126,12 @@ impl TranslationScope {
         add_translation_for_owner(Some(self.id), namespace, key, translation, locale);
     }
 
-    pub fn add_translation_file<P: Into<String>>(&self, namespace: P, file_path: P, locale: Locale) {
+    pub fn add_translation_file<P: Into<String>>(
+        &self,
+        namespace: P,
+        file_path: P,
+        locale: Locale,
+    ) {
         let translations_map = parse_translation_file(file_path);
         if translations_map.is_empty() {
             return;
@@ -133,8 +143,12 @@ impl TranslationScope {
 
 impl Drop for TranslationScope {
     fn drop(&mut self) {
-        let mut registry = SCOPED_TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut translations = TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut registry = SCOPED_TRANSLATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut translations = TRANSLATIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for ((locale, key), entry) in &mut registry.entries {
             if entry.overrides.iter().any(|(owner, _)| *owner == self.id) {
                 entry.overrides.retain(|(owner, _)| *owner != self.id);
@@ -147,7 +161,9 @@ impl Drop for TranslationScope {
                 }
             }
         }
-        registry.entries.retain(|_, entry| !entry.overrides.is_empty());
+        registry
+            .entries
+            .retain(|_, entry| !entry.overrides.is_empty());
     }
 }
 
@@ -156,17 +172,33 @@ fn parse_translation_file<P: Into<String>>(file_path: P) -> HashMap<String, Stri
 }
 
 fn add_translation_for_owner<P: Into<String>>(
-    owner: Option<u64>, namespace: P, key: P, translation: P, locale: Locale,
+    owner: Option<u64>,
+    namespace: P,
+    key: P,
+    translation: P,
+    locale: Locale,
 ) {
     let key = format!("{}:{}", namespace.into(), key.into()).to_lowercase();
-    add_translation_map(owner, String::new(), HashMap::from([(key, translation.into())]), locale);
+    add_translation_map(
+        owner,
+        "",
+        HashMap::from([(key, translation.into())]),
+        locale,
+    );
 }
 
 fn add_translation_map(
-    owner: Option<u64>, namespace: String, entries: HashMap<String, String>, locale: Locale,
+    owner: Option<u64>,
+    namespace: &str,
+    entries: HashMap<String, String>,
+    locale: Locale,
 ) {
-    let mut registry = SCOPED_TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut translations = TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut registry = SCOPED_TRANSLATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut translations = TRANSLATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (key, value) in entries {
         let key = if namespace.is_empty() && key.contains(':') {
             key
@@ -175,10 +207,13 @@ fn add_translation_map(
         };
         if let Some(owner) = owner {
             let active = &mut translations[locale as usize];
-            let entry = registry.entries.entry((locale as usize, key.clone())).or_insert_with(|| ScopedEntry {
-                base: active.get(&key).cloned(),
-                overrides: Vec::new(),
-            });
+            let entry = registry
+                .entries
+                .entry((locale as usize, key.clone()))
+                .or_insert_with(|| ScopedEntry {
+                    base: active.get(&key).cloned(),
+                    overrides: Vec::new(),
+                });
             entry.overrides.retain(|(existing, _)| *existing != owner);
             entry.overrides.push((owner, value.clone()));
             active.insert(key, value);
@@ -220,11 +255,14 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = key.to_lowercase();
     translations[locale as usize].get(&key).map_or_else(
-        || translations[Locale::EnUs as usize].get(&key).map_or(key, Clone::clone),
+        || {
+            translations[Locale::EnUs as usize]
+                .get(&key)
+                .map_or(key, Clone::clone)
+        },
         Clone::clone,
     )
 }
-
 
 /// What a `%` in a translation string introduces.
 enum Placeholder {
@@ -851,7 +889,6 @@ mod tests {
         assert_eq!(get_translation(key, Locale::EnUs), original);
         assert_eq!(get_translation(unique_key, Locale::EnUs), unique_key);
     }
-
 
     #[test]
     #[expect(

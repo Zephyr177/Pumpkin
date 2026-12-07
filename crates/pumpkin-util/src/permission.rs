@@ -606,19 +606,25 @@ mod tests {
         let manager = PermissionManager::new();
         let player_id = uuid::Uuid::new_v4();
 
-        assert!(manager
-            .set_permission(player_id, "plugin:first", true)
-            .is_ok());
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:first", true)
+                .is_ok()
+        );
         manager.unset_permission(&player_id, "plugin:first");
 
         assert!(!manager.attachments.contains_key(&player_id));
 
-        assert!(manager
-            .set_permission(player_id, "plugin:first", true)
-            .is_ok());
-        assert!(manager
-            .set_permission(player_id, "plugin:second", false)
-            .is_ok());
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:first", true)
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:second", false)
+                .is_ok()
+        );
         manager.unset_permission(&player_id, "plugin:first");
 
         assert_eq!(
@@ -632,55 +638,91 @@ mod tests {
     fn remove_attachment_clears_player_permissions() {
         let manager = PermissionManager::new();
         let player_id = uuid::Uuid::new_v4();
-        assert!(manager
-            .set_permission(player_id, "plugin:permission", true)
-            .is_ok());
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:permission", true)
+                .is_ok()
+        );
 
         manager.remove_attachment(&player_id);
 
         assert!(!manager.attachments.contains_key(&player_id));
-        assert_eq!(manager.has_permission_set(&player_id, "plugin:permission"), None);
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:permission"),
+            None
+        );
     }
 
     #[test]
     fn unregister_namespace_removes_owned_nodes_only() {
         let manager = PermissionManager::new();
         let player_id = uuid::Uuid::new_v4();
-        assert!(manager
-            .set_permission_with_owner(player_id, "plugin:same", true, Some("plugin_a"))
-            .is_ok());
-        assert!(manager
-            .set_permission_with_owner(player_id, "plugin:other", true, Some("plugin_b"))
-            .is_ok());
-        assert!(manager
-            .set_permission_with_owner(player_id, "plugin:shared", true, Some("plugin_a"))
-            .is_ok());
-        assert!(manager
-            .set_permission_with_owner(player_id, "plugin:shared", false, Some("plugin_b"))
-            .is_ok());
-        assert!(manager
-            .set_permission_with_owner(player_id, "plugin:direct-override", true, Some("plugin_a"))
-            .is_ok());
-        assert!(manager
-            .set_permission(player_id, "plugin:direct-override", false)
-            .is_ok());
-        assert!(manager
-            .set_permission(player_id, "plugin:direct", true)
-            .is_ok());
+        assert!(
+            manager
+                .set_permission_with_owner(player_id, "plugin:same", true, Some("plugin_a"))
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission_with_owner(player_id, "plugin:other", true, Some("plugin_b"))
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission_with_owner(player_id, "plugin:shared", true, Some("plugin_a"))
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission_with_owner(player_id, "plugin:shared", false, Some("plugin_b"))
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission_with_owner(
+                    player_id,
+                    "plugin:direct-override",
+                    true,
+                    Some("plugin_a")
+                )
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:direct-override", false)
+                .is_ok()
+        );
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:direct", true)
+                .is_ok()
+        );
 
         manager.unregister_namespace("plugin_a");
 
         assert_eq!(manager.has_permission_set(&player_id, "plugin:same"), None);
-        assert_eq!(manager.has_permission_set(&player_id, "plugin:other"), Some(true));
-        assert_eq!(manager.has_permission_set(&player_id, "plugin:shared"), Some(false));
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:other"),
+            Some(true)
+        );
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:shared"),
+            Some(false)
+        );
         assert_eq!(
             manager.has_permission_set(&player_id, "plugin:direct-override"),
             Some(false)
         );
-        assert_eq!(manager.has_permission_set(&player_id, "plugin:direct"), Some(true));
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:direct"),
+            Some(true)
+        );
 
         manager.unregister_namespace("plugin_b");
-        assert_eq!(manager.has_permission_set(&player_id, "plugin:shared"), None);
+        assert_eq!(
+            manager.has_permission_set(&player_id, "plugin:shared"),
+            None
+        );
         assert_eq!(
             manager.has_permission_set(&player_id, "plugin:direct-override"),
             Some(false)
@@ -691,31 +733,41 @@ mod tests {
         let manager = PermissionManager::new();
         let player_id = uuid::Uuid::new_v4();
 
-        assert!(manager
-            .set_permission(player_id, "x".repeat(MAX_PERMISSION_NODE_BYTES + 1), true)
-            .is_err());
+        assert!(
+            manager
+                .set_permission(player_id, "x".repeat(MAX_PERMISSION_NODE_BYTES + 1), true)
+                .is_err()
+        );
         let oversized_owner = "x".repeat(MAX_PERMISSION_OWNER_BYTES + 1);
-        assert!(manager
-            .set_permission_with_owner(
-                player_id,
-                "plugin:permission",
-                true,
-                Some(&oversized_owner),
-            )
-            .is_err());
+        assert!(
+            manager
+                .set_permission_with_owner(
+                    player_id,
+                    "plugin:permission",
+                    true,
+                    Some(&oversized_owner),
+                )
+                .is_err()
+        );
         assert!(!manager.attachments.contains_key(&player_id));
 
         for index in 0..MAX_PLAYER_PERMISSION_NODES {
-            assert!(manager
-                .set_permission(player_id, format!("plugin:node{index}"), true)
-                .is_ok());
+            assert!(
+                manager
+                    .set_permission(player_id, format!("plugin:node{index}"), true)
+                    .is_ok()
+            );
         }
-        assert!(manager
-            .set_permission(player_id, "plugin:overflow", true)
-            .is_err());
-        assert!(manager
-            .set_permission(player_id, "plugin:node0", false)
-            .is_ok());
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:overflow", true)
+                .is_err()
+        );
+        assert!(
+            manager
+                .set_permission(player_id, "plugin:node0", false)
+                .is_ok()
+        );
         assert_eq!(
             manager.attachments.get(&player_id).map(|nodes| nodes.len()),
             Some(MAX_PLAYER_PERMISSION_NODES)

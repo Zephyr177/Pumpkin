@@ -767,12 +767,10 @@ impl PluginManager {
             .iter()
             .filter(|registered| {
                 registered.owner.as_deref().is_none_or(|owner| {
-                    plugins
-                        .iter()
-                        .any(|p| {
-                            p.metadata.name == owner
-                                && p.context.as_ref().is_some_and(|c| !c.is_closed())
-                        })
+                    plugins.iter().any(|p| {
+                        p.metadata.name == owner
+                            && p.context.as_ref().is_some_and(|c| !c.is_closed())
+                    })
                 })
             })
             .map(|registered| Arc::clone(&registered.loader))
@@ -1003,11 +1001,9 @@ impl PluginManager {
             let owner_gone = match owner {
                 None => true,
                 Some(None) => false,
-                Some(Some(owner)) => !plugins
-                    .iter()
-                    .any(|p| {
-                        p.token == owner && p.context.as_ref().is_some_and(|c| !c.is_closed())
-                    }),
+                Some(Some(owner)) => !plugins.iter().any(|p| {
+                    p.token == owner && p.context.as_ref().is_some_and(|c| !c.is_closed())
+                }),
             };
             if owner_gone {
                 Err((library, true))

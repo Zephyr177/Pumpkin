@@ -1061,7 +1061,10 @@ mod test {
         let source = DummySource::dummy();
         assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
         assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
-        assert_eq!(dispatcher.execute_input("plugin-command nested", &source), Ok(1));
+        assert_eq!(
+            dispatcher.execute_input("plugin-command nested", &source),
+            Ok(1)
+        );
 
         dispatcher.deactivate_commands_from_source("test-plugin");
         assert!(
@@ -1083,7 +1086,10 @@ mod test {
             assert_eq!(dispatcher.tree.size(), registered_size);
             assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
             assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
-            assert_eq!(dispatcher.execute_input("plugin-command nested", &source), Ok(1));
+            assert_eq!(
+                dispatcher.execute_input("plugin-command nested", &source),
+                Ok(1)
+            );
         }
         assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
         assert_eq!(dispatcher.execute_input("plugin-alias", &source), Ok(1));
