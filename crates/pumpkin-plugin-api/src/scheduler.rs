@@ -140,3 +140,30 @@ where
 pub fn cancel_task(task_id: u32) {
     scheduler::cancel_task(task_id);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LazyTaskHandlers, TaskHandler, TaskKind};
+    use std::sync::Arc;
+
+    #[test]
+    fn completed_and_cancelled_tasks_release_handlers() {
+        let mut handlers = LazyTaskHandlers::new();
+
+        let delayed_handler: TaskHandler = Arc::new(|_| {});
+        let delayed_weak = Arc::downgrade(&delayed_handler);
+        let delayed_handler_id = handlers.register(delayed_handler, TaskKind::Delayed);
+        handlers.associate_task(10, delayed_handler_id);
+        drop(handlers.dispatch_handler(delayed_handler_id));
+        assert!(delayed_weak.upgrade().is_none());
+
+        let repeating_handler: TaskHandler = Arc::new(|_| {});
+        let repeating_weak = Arc::downgrade(&repeating_handler);
+        let repeating_handler_id = handlers.register(repeating_handler, TaskKind::Repeating);
+        handlers.associate_task(11, repeating_handler_id);
+        drop(handlers.dispatch_handler(repeating_handler_id));
+        assert!(repeating_weak.upgrade().is_some());
+        drop(handlers.cancel_task(11));
+        assert!(repeating_weak.upgrade().is_none());
+    }
+}
