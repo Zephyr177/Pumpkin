@@ -814,4 +814,36 @@ mod tests {
         // negative and callers guard on `strength > 0.0`.
         assert!(knockback_after_resistance(0.4, 1.2) < 0.0);
     }
+
+    #[test]
+    fn stale_combat_entries_release_custom_damage_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let damage_type = ResolvedDamageType::custom(
+            pumpkin_data::damage::DamageType::GENERIC,
+            "test:ephemeral",
+            "ephemeral",
+        );
+        let identity = damage_type
+            .custom_identity()
+            .ok_or("custom damage types carry identity")?;
+        let weak_identity = Arc::downgrade(identity);
+        let mut tracker = CombatTracker::new();
+
+        tracker.record_damage(
+            0,
+            true,
+            0.0,
+            FallLocation::Generic,
+            damage_type,
+            1.0,
+            None,
+            None,
+        );
+        assert!(weak_identity.upgrade().is_some());
+
+        tracker.recheck_status(RESET_DAMAGE_STATUS_TIME + 1, true);
+        assert!(tracker.entries.is_empty());
+        assert!(weak_identity.upgrade().is_none());
+        Ok(())
+    }
 }

@@ -4784,6 +4784,7 @@ impl EntityBase for LivingEntity {
             mob.tick_ambient_sound();
             mob.base_tick();
         }
+
         let arrow_count = self.get_arrow_count();
         if Self::tick_stuck_count(arrow_count, &self.remove_arrow_time) {
             self.set_arrow_count(arrow_count - 1);
@@ -4791,6 +4792,13 @@ impl EntityBase for LivingEntity {
         let stinger_count = self.get_stinger_count();
         if Self::tick_stuck_count(stinger_count, &self.remove_stinger_time) {
             self.set_stinger_count(stinger_count - 1);
+        }
+
+        if self.entity.tick_count.load(Relaxed) % 20 == 0 {
+            self.combat_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recheck_status(self.entity.world.load().get_world_age(), self.is_alive());
         }
 
         // Only tick movement if the entity is alive. This prevents a dead "corpse"
