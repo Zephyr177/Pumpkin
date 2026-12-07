@@ -109,3 +109,19 @@ impl<'a> ServerPacket<'a> for CSetContainerContent<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CSetContainerContent, ServerPacket};
+    use pumpkin_util::version::JavaMinecraftVersion;
+    use std::borrow::Cow;
+
+    #[test]
+    fn decoding_keeps_payload_owned_by_packet() -> Result<(), super::ReadingError> {
+        let mut bytes: &[u8] = &[0, 0, 0, 0];
+        let packet = CSetContainerContent::read(&mut bytes, &JavaMinecraftVersion::V_1_20_5)?;
+        assert!(matches!(packet.slot_data, Cow::Owned(_)));
+        assert!(matches!(packet.carried_item, Cow::Owned(_)));
+        Ok(())
+    }
+}
