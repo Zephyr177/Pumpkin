@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 
 use crate::VarInt;
@@ -14,7 +15,7 @@ pub struct CSetContainerSlot<'a> {
     pub window_id: i8,
     pub state_id: VarInt,
     pub slot: i16,
-    pub slot_data: &'a ItemStackSerializer<'a>,
+    pub slot_data: Cow<'a, ItemStackSerializer<'a>>,
 }
 
 impl<'a> CSetContainerSlot<'a> {
@@ -29,7 +30,7 @@ impl<'a> CSetContainerSlot<'a> {
             window_id,
             state_id: state_id.into(),
             slot,
-            slot_data,
+            slot_data: Cow::Borrowed(slot_data),
         }
     }
 }
@@ -47,7 +48,9 @@ impl ClientPacket for CSetContainerSlot<'_> {
             write.write_var_int(&self.state_id)?;
         }
         write.write_i16_be(self.slot)?;
-        self.slot_data.write_with_version(&mut write, version)?;
+        self.slot_data
+            .as_ref()
+            .write_with_version(&mut write, version)?;
 
         Ok(())
     }
@@ -67,7 +70,7 @@ impl<'a> ServerPacket<'a> for CSetContainerSlot<'a> {
             window_id,
             state_id,
             slot,
-            slot_data: Box::leak(Box::new(slot_data)),
+            slot_data: Cow::Owned(slot_data),
         })
     }
 }

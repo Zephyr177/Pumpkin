@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 
 use crate::VarInt;
@@ -13,8 +14,8 @@ use pumpkin_util::version::JavaMinecraftVersion;
 pub struct CSetContainerContent<'a> {
     pub window_id: VarInt,
     pub state_id: VarInt,
-    pub slot_data: &'a [ItemStackSerializer<'a>],
-    pub carried_item: &'a ItemStackSerializer<'a>,
+    pub slot_data: Cow<'a, [ItemStackSerializer<'a>]>,
+    pub carried_item: Cow<'a, ItemStackSerializer<'a>>,
 }
 
 impl<'a> CSetContainerContent<'a> {
@@ -28,8 +29,8 @@ impl<'a> CSetContainerContent<'a> {
         Self {
             window_id,
             state_id,
-            slot_data: slots,
-            carried_item,
+            slot_data: Cow::Borrowed(slots),
+            carried_item: Cow::Borrowed(carried_item),
         }
     }
 }
@@ -63,11 +64,13 @@ impl ClientPacket for CSetContainerContent<'_> {
             })?;
             write.write_i16_be(slot_count)?;
         }
-        for stack in self.slot_data {
+        for stack in self.slot_data.iter() {
             stack.write_with_version(&mut write, version)?;
         }
         if *version >= JavaMinecraftVersion::V_1_17_1 {
-            self.carried_item.write_with_version(&mut write, version)?;
+            self.carried_item
+                .as_ref()
+                .write_with_version(&mut write, version)?;
         }
 
         Ok(())
@@ -90,11 +93,11 @@ impl<'a> ServerPacket<'a> for CSetContainerContent<'a> {
         if !(0..=4096).contains(&count) {
             return Err(ReadingError::Message("Slot count out of bounds".into()));
         }
-        let mut slot_data = Vec::with_capacity(count as usize);
+        let mut slot_data: Vec<ItemStackSerializer<'a>> = Vec::with_capacity(count as usize);
         for _ in 0..count {
             slot_data.push(ItemStackSerializer::read_with_version(bytebuf, version)?);
         }
-        let carried_item = if *version >= JavaMinecraftVersion::V_1_17_1 {
+        let carried_item: ItemStackSerializer<'a> = if *version >= JavaMinecraftVersion::V_1_17_1 {
             ItemStackSerializer::read_with_version(bytebuf, version)?
         } else {
             ItemStackSerializer(std::borrow::Cow::Borrowed(
@@ -104,8 +107,8 @@ impl<'a> ServerPacket<'a> for CSetContainerContent<'a> {
         Ok(Self {
             window_id,
             state_id,
-            slot_data: Box::leak(slot_data.into_boxed_slice()),
-            carried_item: Box::leak(Box::new(carried_item)),
+            slot_data: Cow::Owned(slot_data),
+            carried_item: Cow::Owned(carried_item),
         })
     }
 }
