@@ -588,7 +588,7 @@ impl CrashReporter {
         let trap_code = bounded_trap_code(trap_code);
         let scrubbed_msg = scrub_crash_pii(error_message, 512);
         let scrubbed_loc = location
-            .map(|l| scrub_crash_pii(l, 160))
+            .map(|l| scrub_crash_pii(l, MAX_CRASH_LOCATION_LEN))
             .filter(|l| !l.is_empty());
         let resolved_hook = entry_hook
             .map(|hook| scrub_crash_pii(hook, MAX_CRASH_CONTEXT_LEN))
