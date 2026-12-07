@@ -174,8 +174,7 @@ impl<S: CommandSource> Tree<S> {
             children.insert(child_name, child_id);
         }
         let attached = AttachedNode::from_parts(node.owned, children, node.redirect, node.meta);
-        let id = self.add(attached);
-        id
+        self.add(attached)
     }
 
     /// Gets the size of this [`Tree`], which is the number of nodes this tree contains.
