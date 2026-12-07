@@ -85,7 +85,8 @@ pub fn add_translation_file<P: Into<String>>(namespace: P, file_path: P, locale:
     if translations_map.is_empty() {
         return;
     }
-    add_translation_map(None, namespace.into(), translations_map, locale);
+    let namespace = namespace.into();
+    add_translation_map(None, &namespace, translations_map, locale);
 }
 
 /// Owns translation overrides for one plugin/store lifetime.
@@ -125,7 +126,8 @@ impl TranslationScope {
         if translations_map.is_empty() {
             return;
         }
-        add_translation_map(Some(self.id), namespace.into(), translations_map, locale);
+        let namespace = namespace.into();
+        add_translation_map(Some(self.id), &namespace, translations_map, locale);
     }
 }
 
@@ -133,7 +135,7 @@ impl Drop for TranslationScope {
     fn drop(&mut self) {
         let mut registry = SCOPED_TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut translations = TRANSLATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for ((locale, key), entry) in registry.entries.iter_mut() {
+        for ((locale, key), entry) in &mut registry.entries {
             if entry.overrides.iter().any(|(owner, _)| *owner == self.id) {
                 entry.overrides.retain(|(owner, _)| *owner != self.id);
                 if let Some((_, value)) = entry.overrides.last() {

@@ -1,12 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::{
-    any::Any,
-    fs,
-    net::SocketAddr,
-    path::Path,
-    sync::Arc,
-};
+use std::{any::Any, fs, net::SocketAddr, path::Path, sync::Arc};
 use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Linker};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
 
@@ -791,7 +785,11 @@ pub async fn on_unload(
 
     #[cfg(feature = "v0_2")]
     {
-        finish_native_unload(shutdown_result, || cleanup_native_v0_2_plugin(wasm_plugin))
+        finish_native_unload(
+            shutdown_result,
+            || cleanup_native_v0_2_plugin(wasm_plugin),
+            || quarantine_native_v0_2_plugin(wasm_plugin),
+        )
     }
 
     #[cfg(not(feature = "v0_2"))]
@@ -819,6 +817,17 @@ fn quarantine_native_library(library: &Arc<pumpkin_native_wit::libloading::Libra
 }
 
 #[cfg(feature = "v0_2")]
+fn quarantine_native_v0_2_plugin(wasm_plugin: &WasmPlugin) {
+    if let Some(plugin) = wasm_plugin
+        .plugin_instance
+        .downcast_ref::<pumpkin_wasm_host_v0_2::Plugin>()
+        && let Some(library) = plugin.native_library()
+    {
+        quarantine_native_library(&library);
+    }
+}
+
+#[cfg(feature = "v0_2")]
 fn cleanup_native_v0_2_plugin(wasm_plugin: &WasmPlugin) -> wasmtime::Result<()> {
     let Some(plugin) = wasm_plugin
         .plugin_instance
@@ -833,17 +842,16 @@ fn cleanup_native_v0_2_plugin(wasm_plugin: &WasmPlugin) -> wasmtime::Result<()> 
     // Missing this hook means cleanup cannot be proven (for example, an older native library).
     // Keep the mapping alive rather than letting the manager's later release dlclose it.
     // SAFETY: The symbol is defined by `register_plugin!` with this exact C ABI.
-    let cleanup = match unsafe {
-        library.get::<unsafe extern "C" fn()>(b"__pumpkin_native_wit_cleanup\0")
-    } {
-        Ok(cleanup) => cleanup,
-        Err(error) => {
-            quarantine_native_library(&library);
-            return Err(wasmtime::Error::msg(format!(
-                "native plugin cleanup hook unavailable; library retained: {error}"
-            )));
-        }
-    };
+    let cleanup =
+        match unsafe { library.get::<unsafe extern "C" fn()>(b"__pumpkin_native_wit_cleanup\0") } {
+            Ok(cleanup) => cleanup,
+            Err(error) => {
+                quarantine_native_library(&library);
+                return Err(wasmtime::Error::msg(format!(
+                    "native plugin cleanup hook unavailable; library retained: {error}"
+                )));
+            }
+        };
     // SAFETY: The plugin and its library remain alive through this call; the hook only releases
     // plugin-owned state.
     unsafe { cleanup() };
@@ -854,22 +862,20 @@ fn cleanup_native_v0_2_plugin(wasm_plugin: &WasmPlugin) -> wasmtime::Result<()> 
 fn finish_native_unload(
     shutdown_result: Result<Result<(), String>, wasmtime::Error>,
     cleanup: impl FnOnce() -> wasmtime::Result<()>,
+    quarantine: impl FnOnce(),
 ) -> Result<Result<(), String>, wasmtime::Error> {
-    let cleanup_result = cleanup();
     match shutdown_result {
         Err(error) => {
-            if let Err(cleanup_error) = cleanup_result {
-                tracing::warn!(%cleanup_error, "Native plugin cleanup failed after unload error");
-            }
+            quarantine();
             Err(error)
         }
         Ok(Err(error)) => {
-            if let Err(cleanup_error) = cleanup_result {
+            if let Err(cleanup_error) = cleanup() {
                 tracing::warn!(%cleanup_error, "Native plugin cleanup failed after guest unload error");
             }
             Ok(Err(error))
         }
-        Ok(Ok(())) => cleanup_result.map(|()| Ok(())),
+        Ok(Ok(())) => cleanup().map(|()| Ok(())),
     }
 }
 
@@ -1138,19 +1144,22 @@ mod tests {
 
     #[cfg(feature = "v0_2")]
     #[test]
-    fn native_unload_runs_cleanup_after_store_shutdown_failure() {
+    fn native_unload_quarantines_without_reset_after_shutdown_failure() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let cleanup_ran = AtomicBool::new(false);
+        let quarantine_ran = AtomicBool::new(false);
         let result = super::finish_native_unload(
             Err(wasmtime::Error::msg("store shutdown failed")),
             || {
                 cleanup_ran.store(true, Ordering::SeqCst);
                 Ok(())
             },
+            || quarantine_ran.store(true, Ordering::SeqCst),
         );
 
-        assert!(cleanup_ran.load(Ordering::SeqCst));
+        assert!(!cleanup_ran.load(Ordering::SeqCst));
+        assert!(quarantine_ran.load(Ordering::SeqCst));
         assert_eq!(
             result.err().map(|error| error.to_string()).as_deref(),
             Some("store shutdown failed")

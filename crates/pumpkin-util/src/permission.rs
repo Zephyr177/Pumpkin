@@ -383,7 +383,7 @@ impl PermissionManager {
             .mutation_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut attachment = self.attachments.entry(player_id).or_default();
+        let attachment = self.attachments.entry(player_id).or_default();
         if !attachment.contains_key(&node) && attachment.len() >= MAX_PLAYER_PERMISSION_NODES {
             return Err(format!(
                 "player permission limit of {MAX_PLAYER_PERMISSION_NODES} reached"
