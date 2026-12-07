@@ -19,7 +19,7 @@ use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use sha2::{Digest, Sha256};
 use tokio::{
     net::UdpSocket,
-    sync::{Mutex, mpsc},
+    sync::{mpsc, Mutex, Semaphore},
 };
 use tracing::{debug, trace, warn};
 use webrtc::peer_connection::RTCIceCandidateInit;
@@ -34,8 +34,15 @@ const REQUEST_PACKET: u16 = 0;
 const RESPONSE_PACKET: u16 = 1;
 const MESSAGE_PACKET: u16 = 2;
 const SERVER_DATA_VERSION: u8 = 7;
+const MAX_PENDING_NEGOTIATIONS: usize = 128;
+const MAX_ICE_CANDIDATES: usize = 16;
+const MAX_ICE_CANDIDATE_BYTES: usize = 1024;
+const MAX_RETAINED_CANDIDATE_SLOTS: usize = 128;
+#[cfg(test)]
+const MAX_CANDIDATE_PAYLOAD_BYTES: usize =
+    MAX_RETAINED_CANDIDATE_SLOTS * MAX_ICE_CANDIDATES * MAX_ICE_CANDIDATE_BYTES;
 
-type ConnectionKey = (u64, u64);
+type ConnectionKey = (u64, u64, SocketAddr);
 
 static KEY: LazyLock<[u8; 32]> =
     LazyLock::new(|| Sha256::digest(0xdeadbeefu64.to_le_bytes()).into());
@@ -44,7 +51,37 @@ pub struct NetherNetDiscovery {
     socket: Arc<UdpSocket>,
     network_id: u64,
     advertisement_id: u64,
-    candidates: Arc<Mutex<HashMap<ConnectionKey, mpsc::UnboundedSender<RTCIceCandidateInit>>>>,
+    candidates: Arc<Mutex<HashMap<ConnectionKey, mpsc::Sender<RTCIceCandidateInit>>>>,
+    negotiations: Arc<Semaphore>,
+}
+
+async fn remove_candidate_slot(
+    candidates: &Mutex<HashMap<ConnectionKey, mpsc::Sender<RTCIceCandidateInit>>>,
+    key: ConnectionKey,
+) {
+    candidates.lock().await.remove(&key);
+}
+
+fn insert_candidate_slot(
+    candidates: &mut HashMap<ConnectionKey, mpsc::Sender<RTCIceCandidateInit>>,
+    key: ConnectionKey,
+    sender: mpsc::Sender<RTCIceCandidateInit>,
+) -> bool {
+    if candidates.len() >= MAX_RETAINED_CANDIDATE_SLOTS || candidates.contains_key(&key) {
+        return false;
+    }
+    candidates.insert(key, sender);
+    true
+}
+
+fn parse_candidate(data: &str) -> Option<RTCIceCandidateInit> {
+    if data.len() > MAX_ICE_CANDIDATE_BYTES {
+        return None;
+    }
+    Some(serde_json::from_str(data).unwrap_or_else(|_| RTCIceCandidateInit {
+        candidate: data.to_owned(),
+        ..Default::default()
+    }))
 }
 
 impl NetherNetDiscovery {
@@ -59,6 +96,7 @@ impl NetherNetDiscovery {
             network_id,
             advertisement_id: rand::random(),
             candidates: Arc::default(),
+            negotiations: Arc::new(Semaphore::new(MAX_PENDING_NEGOTIATIONS)),
         })
     }
 
@@ -146,21 +184,34 @@ impl NetherNetDiscovery {
             trace!(%address, sender_id, "Ignored NetherNet LAN signal with invalid connection ID");
             return;
         };
-        let key = (sender_id, connection_id);
+        let key = (sender_id, connection_id, address);
 
         match signal_type {
             "CONNECTREQUEST" => {
                 trace!(%address, sender_id, connection_id, "Accepted NetherNet LAN connection request");
-                let (candidate_sender, candidate_receiver) = mpsc::unbounded_channel();
-                self.candidates.lock().await.insert(key, candidate_sender);
+                let Ok(permit) = self.negotiations.clone().try_acquire_owned() else {
+                    debug!(%address, sender_id, connection_id, "Ignored NetherNet LAN request while negotiations are full");
+                    return;
+                };
+                let (candidate_sender, candidate_receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
+                let inserted = insert_candidate_slot(
+                    &mut self.candidates.lock().await,
+                    key,
+                    candidate_sender,
+                );
+                if !inserted {
+                    return;
+                }
 
                 let state = state.clone();
                 let socket = self.socket.clone();
                 let candidates = self.candidates.clone();
                 let offer = data.to_owned();
                 let network_id = self.network_id;
+                let _permit = permit;
                 tokio::spawn(async move {
-                    let signal = match Box::pin(negotiate(
+                    let _permit = _permit;
+                    let (signal, negotiation_succeeded) = match Box::pin(negotiate(
                         &state,
                         address,
                         &offer,
@@ -168,14 +219,16 @@ impl NetherNetDiscovery {
                     ))
                     .await
                     {
-                        Ok((answer, _session)) => {
-                            format!("CONNECTRESPONSE {connection_id} {answer}")
-                        }
+                        Ok((answer, _session)) => (
+                            format!("CONNECTRESPONSE {connection_id} {answer}"),
+                            true,
+                        ),
                         Err(error) => {
                             warn!("NetherNet LAN negotiation with {address} failed: {error}");
-                            format!("CONNECTERROR {connection_id} 11")
+                            (format!("CONNECTERROR {connection_id} 11"), false)
                         }
                     };
+                    drop(_permit);
                     match encode_message(network_id, sender_id, &signal) {
                         Ok(response) => {
                             if let Err(error) = socket.send_to(&response, address).await {
@@ -186,22 +239,26 @@ impl NetherNetDiscovery {
                         }
                         Err(error) => warn!("Failed to encode NetherNet LAN signal: {error}"),
                     }
-                    tokio::select! {
-                        () = state.stop_token.cancelled() => {},
-                        () = tokio::time::sleep(Duration::from_secs(30)) => {},
+                    if negotiation_succeeded {
+                        tokio::select! {
+                            () = state.stop_token.cancelled() => {},
+                            () = tokio::time::sleep(Duration::from_secs(30)) => {},
+                        }
                     }
-                    candidates.lock().await.remove(&key);
+                    remove_candidate_slot(&candidates, key).await;
                 });
             }
             "CANDIDATEADD" => {
-                let candidate =
-                    serde_json::from_str(data).unwrap_or_else(|_| RTCIceCandidateInit {
-                        candidate: data.to_owned(),
-                        ..Default::default()
-                    });
+                let Some(candidate) = parse_candidate(data) else {
+                    trace!(%address, sender_id, connection_id, "Dropped oversized NetherNet LAN ICE candidate");
+                    return;
+                };
                 if let Some(sender) = self.candidates.lock().await.get(&key) {
-                    let _ = sender.send(candidate);
-                    trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate");
+                    match sender.try_send(candidate) {
+                        Ok(()) => trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate"),
+                        Err(mpsc::error::TrySendError::Full(_)) => trace!(%address, sender_id, connection_id, "Dropped excess NetherNet LAN ICE candidate"),
+                        Err(mpsc::error::TrySendError::Closed(_)) => trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN candidate after negotiation ended"),
+                    }
                 } else {
                     trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");
                 }
@@ -505,5 +562,73 @@ mod tests {
                 data: "Pong".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn negotiation_and_candidate_work_are_bounded() {
+        let negotiations = Arc::new(Semaphore::new(MAX_PENDING_NEGOTIATIONS));
+        let permits: Vec<_> = (0..MAX_PENDING_NEGOTIATIONS)
+            .map(|_| negotiations.clone().try_acquire_owned().unwrap())
+            .collect();
+        assert!(negotiations.clone().try_acquire_owned().is_err());
+        drop(permits);
+
+        let (sender, _receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
+        for _ in 0..MAX_ICE_CANDIDATES {
+            sender.try_send(RTCIceCandidateInit::default()).unwrap();
+        }
+        assert!(matches!(
+            sender.try_send(RTCIceCandidateInit::default()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn candidate_slots_are_address_scoped_and_removed_on_failure() {
+        let first_address: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        let second_address: SocketAddr = "127.0.0.2:19132".parse().unwrap();
+        let first_key = (7, 9, first_address);
+        let second_key = (7, 9, second_address);
+        let candidates = Mutex::new(HashMap::new());
+        let (first_sender, _first_receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
+        let (second_sender, _second_receiver) = mpsc::channel(MAX_ICE_CANDIDATES);
+        {
+            let mut slots = candidates.lock().await;
+            slots.insert(first_key, first_sender);
+            slots.insert(second_key, second_sender);
+        }
+
+        remove_candidate_slot(&candidates, first_key).await;
+        let slots = candidates.lock().await;
+        assert!(!slots.contains_key(&first_key));
+        assert!(slots.contains_key(&second_key));
+    }
+
+    #[tokio::test]
+    async fn retained_candidate_slots_have_a_hard_limit() {
+        let address: SocketAddr = "127.0.0.1:19132".parse().unwrap();
+        let mut slots = HashMap::new();
+        for connection_id in 0..MAX_RETAINED_CANDIDATE_SLOTS as u64 {
+            let (sender, _receiver) = mpsc::channel(1);
+            assert!(insert_candidate_slot(
+                &mut slots,
+                (7, connection_id, address),
+                sender,
+            ));
+        }
+        let (sender, _receiver) = mpsc::channel(1);
+        assert!(!insert_candidate_slot(
+            &mut slots,
+            (7, MAX_RETAINED_CANDIDATE_SLOTS as u64, address),
+            sender,
+        ));
+        assert_eq!(slots.len(), MAX_RETAINED_CANDIDATE_SLOTS);
+    }
+
+    #[test]
+    fn oversized_ice_candidates_are_rejected_and_payload_budget_is_bounded() {
+        assert!(parse_candidate(&"x".repeat(MAX_ICE_CANDIDATE_BYTES)).is_some());
+        assert!(parse_candidate(&"x".repeat(MAX_ICE_CANDIDATE_BYTES + 1)).is_none());
+        assert_eq!(MAX_CANDIDATE_PAYLOAD_BYTES, 2 * 1024 * 1024);
     }
 }

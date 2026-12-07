@@ -1,18 +1,18 @@
 use std::{
-    collections::HashMap,
     ffi::{CString, NulError},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{SystemTime, UNIX_EPOCH},
 };
-
 use pumpkin_protocol::query::{
     CBasicStatus, CFullStatus, CHandshake, PacketType, RawQueryPacket, SHandshake, SStatusRequest,
 };
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::CURRENT_MC_VERSION;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use rand::RngExt;
-use tokio::{net::UdpSocket, sync::RwLock, time};
+use tokio::{net::UdpSocket, sync::Semaphore};
 use tracing::{error, info};
 
 use crate::server::Server;
@@ -24,22 +24,9 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     };
     let socket = Arc::new(socket);
 
-    // Challenge tokens are bound to the IP address and port
-    let valid_challenge_tokens = Arc::new(RwLock::new(HashMap::new()));
-    let valid_challenge_tokens_clone = valid_challenge_tokens.clone();
-    // All challenge tokens ever created are expired every 30 seconds
-    let expiry_stop = server.stop_token.clone();
-    tokio::spawn(async move {
-        let mut interval = time::interval(Duration::from_secs(30));
-
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {}
-                () = expiry_stop.cancelled() => break,
-            }
-            valid_challenge_tokens_clone.write().await.clear();
-        }
-    });
+    // The secret stays local to this handler; challenges are verified without retained client state.
+    let challenge_secret = rand::rng().random::<[u8; 32]>();
+    let packet_tasks = Arc::new(Semaphore::new(MAX_QUERY_PACKET_TASKS));
 
     if let Ok(local_addr) = socket.local_addr() {
         info!(
@@ -51,9 +38,6 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     }
 
     loop {
-        let socket = socket.clone();
-        let valid_challenge_tokens = valid_challenge_tokens.clone();
-        let server = server.clone();
         let mut buf = vec![0; 1024];
 
         let recv_result = tokio::select! {
@@ -66,11 +50,16 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         };
 
         buf.truncate(length);
-
+        let Ok(permit) = packet_tasks.clone().try_acquire_owned() else {
+            continue;
+        };
+        let server = server.clone();
+        let socket = socket.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(err) = handle_packet(
                 buf,
-                valid_challenge_tokens,
+                challenge_secret,
                 server,
                 socket,
                 addr,
@@ -84,14 +73,53 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     }
 }
 
-// Errors of packets that don't meet the format aren't returned since we won't handle them anyway
+
+const MAX_QUERY_PACKET_TASKS: usize = 128;
+
+const CHALLENGE_TTL: u64 = 30;
+
+fn make_challenge_token(secret: &[u8; 32], address: SocketAddr, issued_at: u64) -> Option<i32> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).ok()?;
+    match address.ip() {
+        IpAddr::V4(ip) => {
+            mac.update(&[4]);
+            mac.update(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            mac.update(&[6]);
+            mac.update(&ip.octets());
+        }
+    }
+    mac.update(&address.port().to_be_bytes());
+    mac.update(&issued_at.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    Some((i32::from_be_bytes(digest[..4].try_into().ok()?) & i32::MAX).max(1))
+}
+
+fn valid_challenge_token(
+    token: i32,
+    address: SocketAddr,
+    secret: &[u8; 32],
+    now: u64,
+) -> bool {
+    (0..CHALLENGE_TTL).any(|age| {
+        make_challenge_token(secret, address, now.saturating_sub(age)) == Some(token)
+    })
+}
+
+fn unix_time_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
 // The only errors that are thrown are because of a null terminator in a CString
 // since those errors need to be corrected by server owner
 #[expect(clippy::too_many_lines)]
 #[inline]
 async fn handle_packet(
     buf: Vec<u8>,
-    clients: Arc<RwLock<HashMap<i32, SocketAddr>>>,
+    challenge_secret: [u8; 32],
     server: Arc<Server>,
     socket: Arc<UdpSocket>,
     addr: SocketAddr,
@@ -101,28 +129,29 @@ async fn handle_packet(
         match raw_packet.packet_type {
             PacketType::Handshake => {
                 if let Ok(packet) = SHandshake::decode(&mut raw_packet).await {
-                    let challenge_token = rand::rng().random_range(1..=i32::MAX);
-                    let response = CHandshake {
-                        session_id: packet.session_id,
-                        challenge_token,
-                    };
-
-                    // Ignore all errors since we don't want the query handler to crash
-                    // Protocol also ignores all errors and just doesn't respond
-                    if let Some(encoded) = response.encode() {
-                        let _ = socket.send_to(encoded.as_slice(), addr).await;
+                    if let Some(challenge_token) = make_challenge_token(
+                        &challenge_secret,
+                        addr,
+                        unix_time_seconds(),
+                    ) {
+                        let response = CHandshake {
+                            session_id: packet.session_id,
+                            challenge_token,
+                        };
+                        if let Some(encoded) = response.encode() {
+                            let _ = socket.send_to(encoded.as_slice(), addr).await;
+                        }
                     }
-
-                    clients.write().await.insert(challenge_token, addr);
                 }
             }
             PacketType::Status => {
                 if let Ok(packet) = SStatusRequest::decode(&mut raw_packet).await
-                    && clients
-                        .read()
-                        .await
-                        .get(&packet.challenge_token)
-                        .is_some_and(|token_bound_ip: &SocketAddr| token_bound_ip == &addr)
+                    && valid_challenge_token(
+                        packet.challenge_token,
+                        addr,
+                        &challenge_secret,
+                        unix_time_seconds(),
+                    )
                 {
                     if packet.is_full_request {
                         // Get 4 players
@@ -208,4 +237,38 @@ async fn handle_packet(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_QUERY_PACKET_TASKS, make_challenge_token, valid_challenge_token,
+    };
+    use std::{net::SocketAddr, sync::Arc};
+    use tokio::sync::Semaphore;
+
+    #[test]
+    fn stateless_challenges_bind_address_secret_and_expiration_window() {
+        let secret = [0x5a; 32];
+        let address: SocketAddr = "127.0.0.1:25565".parse().unwrap();
+        let other_address: SocketAddr = "127.0.0.2:25565".parse().unwrap();
+        let token = make_challenge_token(&secret, address, 1_000).unwrap();
+
+        assert!(valid_challenge_token(token, address, &secret, 1_029));
+        assert!(!valid_challenge_token(token, address, &secret, 1_030));
+        assert!(!valid_challenge_token(token, other_address, &secret, 1_000));
+        assert!(!valid_challenge_token(token, address, &[0xa5; 32], 1_000));
+    }
+
+    #[test]
+    fn query_packet_task_admission_stays_bounded() {
+        let permits = Arc::new(Semaphore::new(MAX_QUERY_PACKET_TASKS));
+        let active: Vec<_> = (0..MAX_QUERY_PACKET_TASKS)
+            .map(|_| permits.clone().try_acquire_owned().unwrap())
+            .collect();
+
+        assert!(permits.clone().try_acquire_owned().is_err());
+        drop(active);
+        assert!(permits.try_acquire_owned().is_ok());
+    }
 }

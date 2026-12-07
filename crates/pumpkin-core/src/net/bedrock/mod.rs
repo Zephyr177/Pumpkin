@@ -1123,15 +1123,11 @@ impl BedrockClient {
     }
 
     pub async fn close(&self) {
-        let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
         if self.parent.is_some() {
-            // Always detach the slot even when `try_kick()` already cancelled the token.
             self.detach_from_parent();
             return;
         }
-        // Always drain and cancel active sub-clients even when `try_kick()` already cancelled
-        // the main token, so idle sub-clients do not keep `await_tasks()` blocked.
         let active_subs: Vec<Arc<Self>> = {
             let mut subs = self
                 .sub_clients
@@ -1141,9 +1137,6 @@ impl BedrockClient {
         };
         for sub in active_subs {
             sub.close_token.cancel();
-        }
-        if already_cancelled {
-            return;
         }
         self.session.close().await;
         self.be_clients.lock().await.remove(&self.address);

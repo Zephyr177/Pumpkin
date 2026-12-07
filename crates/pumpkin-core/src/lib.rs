@@ -764,6 +764,9 @@ impl PumpkinServer {
                             error!("Failed to save player data on disconnect: {error}");
                         }
                         server.remove_player(&player);
+                    } else {
+                        client.close().await;
+                        client.await_tasks().await;
                     }
                 }
             }
