@@ -579,7 +579,9 @@ struct LoadedPlugin {
     is_active: bool,
     /// Claimed by an unload that has not finished
     unloading: bool,
-    context: Arc<Context>,
+    /// Retained through unload callbacks, then dropped so inactive resident records keep the
+    /// library without keeping the server and manager reachable through the context.
+    context: Option<Arc<Context>>,
     path: PathBuf,
 }
 
@@ -767,7 +769,10 @@ impl PluginManager {
                 registered.owner.as_deref().is_none_or(|owner| {
                     plugins
                         .iter()
-                        .any(|p| p.metadata.name == owner && !p.context.is_closed())
+                        .any(|p| {
+                            p.metadata.name == owner
+                                && p.context.as_ref().is_some_and(|c| !c.is_closed())
+                        })
                 })
             })
             .map(|registered| Arc::clone(&registered.loader))
@@ -978,7 +983,10 @@ impl PluginManager {
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()
-                    .find(|p| p.metadata.name == owner && !p.context.is_closed())
+                    .find(|p| {
+                        p.metadata.name == owner
+                            && p.context.as_ref().is_some_and(|c| !c.is_closed())
+                    })
                     .map(|p| Some(p.token)),
             }
         };
@@ -997,7 +1005,9 @@ impl PluginManager {
                 Some(None) => false,
                 Some(Some(owner)) => !plugins
                     .iter()
-                    .any(|p| p.token == owner && !p.context.is_closed()),
+                    .any(|p| {
+                        p.token == owner && p.context.as_ref().is_some_and(|c| !c.is_closed())
+                    }),
             };
             if owner_gone {
                 Err((library, true))
@@ -1012,7 +1022,7 @@ impl PluginManager {
                     loader_data: library.claim(),
                     is_active: false, // Will be set to true after successful initialization
                     unloading: false,
-                    context: context.clone(),
+                    context: Some(context.clone()),
                     path,
                 });
                 states.insert(metadata.name.clone(), PluginState::Loading);

@@ -386,6 +386,41 @@ async fn owner_of_a_resident_plugin_stays_in_reload_all() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn resident_plugin_does_not_retain_its_server_through_context() {
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader {
+        resident: true,
+        ..TestLoader::default()
+    });
+    let path = loader.add("resident", ok(), ok());
+    let server = test_server(&world, Arc::clone(&loader)).await;
+    let manager = Arc::clone(&server.plugin_manager);
+    assert!(manager.try_load_plugin(&server, &path).await.is_ok());
+
+    manager.unload_plugin("resident").await.unwrap();
+    assert!(!manager.is_plugin_active("resident"));
+    assert_eq!(loader.unloaded(), 0, "resident library remains loaded");
+    {
+        let plugins = manager
+            .plugins
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let resident = plugins
+            .iter()
+            .find(|plugin| plugin.metadata.name == "resident")
+            .expect("resident plugin record remains");
+        assert!(resident.context.is_none());
+        assert!(resident.loader_data.is_some());
+    }
+
+    let server_ref = Arc::downgrade(&server);
+    drop(manager);
+    drop(server);
+
+    assert!(server_ref.upgrade().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owner_turned_resident_after_the_snapshot_is_kept() {
     let world = tempfile::tempdir().unwrap();
     let loader = Arc::new(TestLoader::default());
@@ -457,7 +492,7 @@ async fn child_of_an_unloading_owner_goes_to_another_loader() {
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|p| p.metadata.name == "p")
-        .map(|p| Arc::clone(&p.context))
+        .and_then(|p| p.context.as_ref().map(Arc::clone))
         .expect("p was just loaded");
     context.close();
     // Another loader for the file, the refused child goes to it
@@ -499,7 +534,7 @@ async fn sealed_context_refuses_commands_and_permissions() {
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .find(|p| p.metadata.name == "a")
-        .map(|p| Arc::clone(&p.context))
+        .and_then(|p| p.context.as_ref().map(Arc::clone))
         .expect("a was just loaded");
 
     context.seal();

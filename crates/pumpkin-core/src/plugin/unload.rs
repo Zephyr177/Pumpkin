@@ -125,6 +125,7 @@ impl Drop for UnloadGuard<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(plugin) = plugins.iter_mut().find(|p| p.token == self.token) {
             plugin.unloading = false;
+            drop(plugin.context.take());
         }
         drop(plugins);
         self.manager.state_notify.notify_waiters();
@@ -346,17 +347,21 @@ impl PluginManager {
                         && load.is_none_or(|token| p.token == token)
                 })
                 .ok_or_else(|| ManagerError::PluginNotFound(name.to_string()))?;
+            let Some(context) = plugin.context.as_ref().map(Arc::clone) else {
+                return Err(ManagerError::PluginNotFound(name.to_string()));
+            };
             plugin.is_active = false;
             plugin.unloading = true;
             states.remove(name);
             break (
                 plugin.token,
                 plugin.instance.take(),
-                Arc::clone(&plugin.context),
+                context,
                 Arc::clone(&plugin.loader),
                 plugin.metadata.clone(),
                 plugin.path.clone(),
             );
+
         };
 
         // Nothing frees a claimed record but this unload, so it runs on even if the caller is
@@ -496,7 +501,9 @@ impl PluginManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for plugin in plugins.iter().filter(|p| p.metadata.name == owner) {
-            plugin.context.mark_commands();
+            if let Some(context) = &plugin.context {
+                context.mark_commands();
+            }
         }
     }
 
