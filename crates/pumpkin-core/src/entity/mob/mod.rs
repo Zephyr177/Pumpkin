@@ -31,6 +31,7 @@ use crate::world::entity_islands::{self, AuditedReach};
 use crate::world::game_event::notified_area;
 use crate::world::natural_spawner::is_valid_spawn_floor;
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{AttackRangeImpl, EquipmentSlot, EquippableImpl};
@@ -2466,7 +2467,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn actually_hurt(
         &self,
         caller: &dyn EntityBase,
-        damage_type: DamageType,
+        damage_type: &ResolvedDamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
@@ -3452,6 +3453,20 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let damage_type = ResolvedDamageType::vanilla(damage_type);
+        self.damage_with_resolved_context(caller, amount, &damage_type, position, source, cause)
+    }
+
+    fn damage_with_resolved_context(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        resolved_damage_type: &ResolvedDamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let damage_type = resolved_damage_type.damage_type;
         if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
             return hurt;
         }
@@ -3461,14 +3476,17 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         // Mob-specific damage modifier (e.g. shulker armor when closed).
         let amount = self.modify_incoming_damage(amount, damage_type);
-        let damaged = self.get_mob_entity().living_entity.damage_with_context(
-            caller,
-            amount,
-            damage_type,
-            position,
-            source,
-            cause,
-        );
+        let damaged = self
+            .get_mob_entity()
+            .living_entity
+            .damage_with_resolved_context(
+                caller,
+                amount,
+                resolved_damage_type,
+                position,
+                source,
+                cause,
+            );
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
             return self.on_damage_with_context(damage_type, source, cause);

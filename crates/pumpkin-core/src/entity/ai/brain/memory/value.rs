@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use pumpkin_data::damage::DamageType;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashSet;
@@ -35,7 +35,7 @@ pub enum SpearStatus {
 
 #[derive(Clone)]
 pub struct DamageSourceMemory {
-    pub damage_type: DamageType,
+    pub damage_type: ResolvedDamageType,
     pub attacker: Option<Arc<dyn EntityBase>>,
 }
 
@@ -183,11 +183,11 @@ impl MemoryValue for DamageSourceMemory {
 
     fn describe(&self) -> String {
         self.attacker.as_ref().map_or_else(
-            || self.damage_type.message_id.to_owned(),
+            || self.damage_type.message_id().to_owned(),
             |attacker| {
                 format!(
                     "{} by {}",
-                    self.damage_type.message_id,
+                    self.damage_type.message_id(),
                     describe_entity(attacker.as_ref())
                 )
             },

@@ -14,7 +14,7 @@ impl Sensor for HurtBySensor {
 
     fn do_tick(&mut self, tick: &mut BrainTick<'_>) {
         let living = &tick.mob.get_mob_entity().living_entity;
-        if let Some((damage_type, attacker_id)) = living.get_last_damage_source() {
+        if let Some((damage_type, attacker_id)) = living.get_last_resolved_damage_source() {
             let attacker = (attacker_id != 0)
                 .then(|| tick.world.get_entity_by_id(attacker_id))
                 .flatten();

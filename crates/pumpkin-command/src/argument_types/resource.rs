@@ -7,10 +7,12 @@ use crate::node::attached::AttachedNode;
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use pumpkin_data::entity::EntityType;
+pub use pumpkin_data::damage_type::{CustomDamageTypeIdentity, ResolvedDamageType};
 use pumpkin_data::translation;
 use pumpkin_protocol::java::client::play::SuggestionProviders;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
+use std::sync::RwLock;
 use std::any::Any;
 use std::iter::Iterator;
 
@@ -107,42 +109,99 @@ pub static MOB_EFFECT_ARGUMENT: ResourceArgument =
             .map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
-pub type DynamicDamageTypeResolver =
-    Box<dyn Fn(&str) -> Option<&'static pumpkin_data::damage::DamageType> + Send + Sync>;
+/// Resolves a damage type resource identifier to its owned runtime value.
+pub type DynamicDamageTypeResolver = Box<dyn Fn(&str) -> Option<ResolvedDamageType> + Send + Sync>;
 
-pub static DYNAMIC_DAMAGE_TYPE_RESOLVER: std::sync::RwLock<Option<DynamicDamageTypeResolver>> =
-    std::sync::RwLock::new(None);
-pub static DYNAMIC_DAMAGE_TYPE_NAMES: std::sync::RwLock<Vec<String>> =
-    std::sync::RwLock::new(Vec::new());
+struct DynamicDamageTypes {
+    resolver: DynamicDamageTypeResolver,
+    names: Vec<String>,
+}
 
+static DYNAMIC_DAMAGE_TYPES: RwLock<Option<DynamicDamageTypes>> = RwLock::new(None);
+
+/// Replaces the active datapack damage type lookup used by command parsing.
 pub fn register_dynamic_damage_types(resolver: DynamicDamageTypeResolver, names: Vec<String>) {
-    if let Ok(mut guard) = DYNAMIC_DAMAGE_TYPE_RESOLVER.write() {
-        *guard = Some(resolver);
-    }
-    if let Ok(mut guard) = DYNAMIC_DAMAGE_TYPE_NAMES.write() {
-        *guard = names;
+    if let Ok(mut guard) = DYNAMIC_DAMAGE_TYPES.write() {
+        *guard = Some(DynamicDamageTypes { resolver, names });
     }
 }
 
-pub static DAMAGE_TYPE_ARGUMENT: ResourceArgument =
-    ResourceArgument(DAMAGE_TYPE_REGISTRY, &|id: Identifier| {
-        if let Ok(guard) = DYNAMIC_DAMAGE_TYPE_RESOLVER.read()
-            && let Some(resolver) = guard.as_ref()
-        {
-            let id_str = id.to_string();
-            let path_str = id.path();
-            if let Some(dt) = resolver(&id_str).or_else(|| resolver(path_str)) {
-                return Some(dt as &'static (dyn Any + Send + Sync));
-            }
-        }
+/// Parses vanilla and datapack-defined damage type identifiers.
+#[derive(Clone, Copy)]
+pub struct DamageTypeArgument;
 
-        let dt = pumpkin_data::damage::DamageType::from_name(id.path())
-            .or_else(|| pumpkin_data::damage::DamageType::from_name(&id.to_string()))?;
-        let idx = dt.id as usize;
-        DAMAGE_TYPES
-            .get(idx)
-            .map(|val| val as &'static (dyn Any + Send + Sync))
-    });
+/// The `/damage` command argument parser.
+pub static DAMAGE_TYPE_ARGUMENT: DamageTypeArgument = DamageTypeArgument;
+
+impl DamageTypeArgument {
+    pub fn get_resolved<S: crate::source::CommandSource>(
+        context: &CommandContext<S>,
+        name: &str,
+    ) -> Result<ResolvedDamageType, CommandSyntaxError> {
+        context.get_argument(name).cloned()
+    }
+}
+
+impl<S: crate::source::CommandSource> ArgumentType<S> for DamageTypeArgument {
+    type Item = ResolvedDamageType;
+
+    fn parse(&self, reader: &mut StringReader) -> Result<Self::Item, CommandSyntaxError> {
+        let identifier = Identifier::from_reader(reader)?;
+        let resolved = if let Ok(guard) = DYNAMIC_DAMAGE_TYPES.read()
+            && let Some(dynamic) = guard.as_ref()
+        {
+            let id = identifier.to_string();
+            (dynamic.resolver)(&id)
+        } else {
+            None
+        }
+        .or_else(|| {
+            if identifier.namespace() != "minecraft" {
+                return None;
+            }
+            let damage_type = pumpkin_data::damage::DamageType::from_name(identifier.path())?;
+            DAMAGE_TYPES
+                .get(damage_type.id as usize)
+                .copied()
+                .map(ResolvedDamageType::vanilla)
+        });
+
+        resolved.ok_or_else(|| {
+            ERROR_UNKNOWN_RESOURCE.create(
+                reader,
+                TextComponent::text(identifier.path().to_string()),
+                TextComponent::text(DAMAGE_TYPE_REGISTRY.to_string()),
+            )
+        })
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<S>,
+        suggestions_builder: SuggestionsBuilder,
+    ) -> Suggestions {
+        let types = DAMAGE_TYPES
+            .iter()
+            .map(|damage_type| format!("minecraft:{}", damage_type.message_id));
+        let extra = DYNAMIC_DAMAGE_TYPES
+            .read()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .map_or_else(Vec::new, |dynamic| dynamic.names.clone())
+            })
+            .unwrap_or_default();
+        suggestions_builder
+            .filter_and_suggest_iter(types.chain(extra))
+            .build()
+    }
+
+    fn client_side_parser(&'_ self) -> JavaClientArgumentType {
+        JavaClientArgumentType::Resource {
+            identifier: DAMAGE_TYPE_REGISTRY.clone(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct ResourceArgument(
@@ -234,9 +293,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
             let types = DAMAGE_TYPES
                 .iter()
                 .map(|dt| format!("minecraft:{}", dt.message_id));
-            let extra = DYNAMIC_DAMAGE_TYPE_NAMES
+            let extra = DYNAMIC_DAMAGE_TYPES
                 .read()
-                .map(|g| g.clone())
+                .map(|guard| {
+                    guard
+                        .as_ref()
+                        .map_or_else(Vec::new, |dynamic| dynamic.names.clone())
+                })
                 .unwrap_or_default();
             suggestions_builder
                 .filter_and_suggest_iter(types.chain(extra))
@@ -363,5 +426,34 @@ impl ResourceArgument {
             Err(ERROR_NOT_SUMMONABLE_ENTITY
                 .create_without_context(TextComponent::text(val.resource_name)))
         }
+    }
+}
+
+#[cfg(test)]
+mod damage_type_argument_tests {
+    use super::DAMAGE_TYPE_ARGUMENT;
+    use crate::argument_types::argument_type::ArgumentType;
+    use crate::source::DummySource;
+    use crate::string_reader::StringReader;
+
+    #[test]
+    fn vanilla_damage_type_names_still_resolve() {
+        let mut reader = StringReader::new("arrow");
+        let resolved = ArgumentType::<DummySource>::parse(&DAMAGE_TYPE_ARGUMENT, &mut reader);
+
+        assert!(resolved.is_ok());
+        let Ok(damage_type) = resolved else {
+            return;
+        };
+        assert_eq!(damage_type.damage_type, pumpkin_data::damage::DamageType::ARROW);
+        assert_eq!(damage_type.message_id(), "arrow");
+        assert_eq!(damage_type.resource_id(), None);
+    }
+
+    #[test]
+    fn unknown_namespace_does_not_resolve_by_vanilla_path() {
+        let mut reader = StringReader::new("custom:arrow");
+
+        assert!(ArgumentType::<DummySource>::parse(&DAMAGE_TYPE_ARGUMENT, &mut reader).is_err());
     }
 }

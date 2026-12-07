@@ -38,6 +38,7 @@ use pumpkin_data::{
     game_event::GameEvent,
     sound::{Sound, SoundCategory},
 };
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::{CAddActor, CSetActorMotion};
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -1005,6 +1006,25 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             );
         }
         false
+    }
+
+    fn damage_with_resolved_context(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: &ResolvedDamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.damage_with_context(
+            caller,
+            amount,
+            damage_type.damage_type,
+            position,
+            source,
+            cause,
+        )
     }
 
     /// Called when a player right-clicks this entity with an item.

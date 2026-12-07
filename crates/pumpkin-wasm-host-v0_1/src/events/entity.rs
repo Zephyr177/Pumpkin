@@ -115,11 +115,28 @@ impl ToFromWasmEvent for EntityDamageEvent {
             Event::EntityDamageEvent(data) => Self {
                 entity_id: data.entity_id,
                 damage: data.damage,
-                damage_type: from_wit_damage_type(data.damage_type),
+                damage_type: pumpkin_data::damage_type::ResolvedDamageType::vanilla(
+                    from_wit_damage_type(data.damage_type),
+                ),
                 cancelled: data.cancelled,
             },
             _ => panic!("unexpected event type"),
         }
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        let original = self.damage_type.clone();
+        let unchanged = matches!(
+            &event,
+            Event::EntityDamageEvent(data)
+                if data.damage_type == to_wit_damage_type(&original)
+        );
+        *self = Self::from_wasm_event(event, state);
+        self.damage_type = pumpkin_wasm_host_common::resolved_damage_type_after_wit_event(
+            original,
+            unchanged,
+            self.damage_type.damage_type,
+        );
     }
 }
 

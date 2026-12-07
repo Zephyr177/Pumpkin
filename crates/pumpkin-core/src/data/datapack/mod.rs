@@ -29,7 +29,7 @@ use pumpkin_world::world_info::{
 use std::sync::{Arc, RwLock};
 use tracing::{info, warn};
 
-use pumpkin_data::damage::DamageType;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::registry::RegistryEntryData;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{NbtCompound, nbt_compress::read_gzip_compound_tag};
@@ -688,7 +688,7 @@ impl DatapackManager {
     }
 
     #[must_use]
-    pub fn get_damage_type(&self, id: &str) -> Option<DamageType> {
+    pub fn get_damage_type(&self, id: &str) -> Option<ResolvedDamageType> {
         let guard = self
             .damage_types
             .read()
@@ -701,7 +701,7 @@ impl DatapackManager {
         guard
             .get(&full_id)
             .or_else(|| guard.get(id))
-            .map(|e| e.damage_type)
+            .map(|entry| entry.damage_type.clone())
     }
 
     #[must_use]
@@ -1825,12 +1825,25 @@ fn parse_structure_resource_location(resource_location: &str) -> Result<(&str, &
     Ok((namespace, path))
 }
 
+fn damage_type_numeric_id(id: &str, next_custom_id: &mut u8) -> u8 {
+    id.strip_prefix("minecraft:")
+        .and_then(pumpkin_data::damage::DamageType::from_name)
+        .map_or_else(
+            || {
+                let numeric_id = *next_custom_id;
+                *next_custom_id = (*next_custom_id).saturating_add(1);
+                numeric_id
+            },
+            |vanilla_type| vanilla_type.id,
+        )
+}
+
 fn build_damage_type_registry(
     mut all_damage_type_defs: HashMap<String, DamageTypeDefinition>,
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    let mut static_map: HashMap<String, ResolvedDamageType> = HashMap::new();
     let mut names = Vec::new();
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
@@ -1840,23 +1853,11 @@ fn build_damage_type_registry(
         let Some(def) = all_damage_type_defs.remove(&id) else {
             continue;
         };
-        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
-        let numeric_id = pumpkin_data::damage::DamageType::from_name(path)
-            .or_else(|| pumpkin_data::damage::DamageType::from_name(&id))
-            .map_or_else(
-                || {
-                    let nid = next_custom_id;
-                    next_custom_id = next_custom_id.saturating_add(1);
-                    nid
-                },
-                |vanilla_dt| vanilla_dt.id,
-            );
+        let numeric_id = damage_type_numeric_id(&id, &mut next_custom_id);
 
-        let dt = damage_type_loader::to_damage_type(numeric_id, &def);
+        let dt = damage_type_loader::to_damage_type(numeric_id, &id, &def);
         let nbt_data = damage_type_loader::to_registry_nbt_bytes(&def);
-        let leaked_dt = Box::leak(Box::new(dt));
-        static_map.insert(id.clone(), leaked_dt);
-        static_map.insert(path.to_string(), leaked_dt);
+        static_map.insert(id.clone(), dt.clone());
         names.push(id.clone());
 
         damage_type_registry.insert(
@@ -1872,7 +1873,7 @@ fn build_damage_type_registry(
     }
 
     pumpkin_command::argument_types::resource::register_dynamic_damage_types(
-        Box::new(move |req_id: &str| static_map.get(req_id).copied()),
+        Box::new(move |req_id: &str| static_map.get(req_id).cloned()),
         names,
     );
 
@@ -2793,8 +2794,17 @@ fn load_recipes_from_dir(
 mod tests {
     use super::{
         DatapackManager, FunctionChainGuard, FunctionRunError, MAX_FUNCTION_CHAIN_COMMANDS,
-        MAX_FUNCTION_CHAIN_DEPTH, enable_legacy_pack_features,
+        MAX_FUNCTION_CHAIN_DEPTH, damage_type_numeric_id, enable_legacy_pack_features,
     };
+
+    #[test]
+    fn only_canonical_vanilla_damage_ids_reuse_generated_numeric_ids() {
+        let mut next_custom_id = 51;
+
+        assert_eq!(damage_type_numeric_id("minecraft:arrow", &mut next_custom_id), 0);
+        assert_eq!(damage_type_numeric_id("custom:arrow", &mut next_custom_id), 51);
+        assert_eq!(next_custom_id, 52);
+    }
 
     #[test]
     fn function_chain_depth_is_bounded_instead_of_recursing_forever() {

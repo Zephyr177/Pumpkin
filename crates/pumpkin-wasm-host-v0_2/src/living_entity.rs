@@ -21,6 +21,7 @@ use crate::pumpkin::plugin::{
         LivingEntity as WitLivingEntity, Mob as WitMob,
     },
 };
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_wasm_host_common::state::PluginHostState;
 
 #[must_use]
@@ -118,9 +119,8 @@ pub const fn from_wit_equipment_slot(
 }
 
 #[must_use]
-pub const fn to_wit_damage_type(damage_type: &pumpkin_data::damage::DamageType) -> WitDamageType {
-    // SAFETY: WIT enum is generated in the same order as the internal enum / id
-    unsafe { std::mem::transmute(damage_type.id) }
+pub fn to_wit_damage_type(damage_type: &ResolvedDamageType) -> WitDamageType {
+    pumpkin_wasm_host_common::resolved_damage_type_to_wit!(damage_type, WitDamageType)
 }
 
 #[must_use]
@@ -686,5 +686,34 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
             }
         })
         .await
+    }
+}
+#[cfg(test)]
+mod damage_type_tests {
+    use super::{WitDamageType, to_wit_damage_type};
+    use pumpkin_data::damage::DamageType;
+    use pumpkin_data::damage_type::ResolvedDamageType;
+
+    #[test]
+    fn maps_builtin_and_custom_damage_types_safely() {
+        assert_eq!(
+            to_wit_damage_type(&ResolvedDamageType::vanilla(DamageType::ARROW)),
+            WitDamageType::Arrow
+        );
+        assert_eq!(
+            to_wit_damage_type(&ResolvedDamageType::custom(
+                DamageType::ARROW,
+                "test:custom",
+                "custom",
+            )),
+            WitDamageType::Generic
+        );
+        assert_eq!(
+            to_wit_damage_type(&ResolvedDamageType::vanilla(DamageType {
+                id: u8::MAX,
+                ..DamageType::GENERIC
+            })),
+            WitDamageType::Generic
+        );
     }
 }

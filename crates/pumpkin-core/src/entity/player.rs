@@ -26,6 +26,7 @@ use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
 use crossbeam::channel::Receiver;
 use crossbeam::queue::SegQueue;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
@@ -5632,6 +5633,20 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        let damage_type = ResolvedDamageType::vanilla(damage_type);
+        self.damage_with_resolved_context(caller, amount, &damage_type, position, source, cause)
+    }
+
+    pub fn damage_with_resolved_context(
+        &self,
+        caller: &dyn crate::entity::EntityBase,
+        amount: f32,
+        resolved_damage_type: &ResolvedDamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn crate::entity::EntityBase>,
+        cause: Option<&dyn crate::entity::EntityBase>,
+    ) -> bool {
+        let damage_type = resolved_damage_type.damage_type;
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
         if !self.has_client_loaded() {
             return false;
@@ -5671,7 +5686,7 @@ impl Player {
             return false;
         }
         self.living_entity
-            .damage_with_context(caller, amount, damage_type, position, source, cause)
+            .damage_with_resolved_context(caller, amount, resolved_damage_type, position, source, cause)
     }
 
     pub fn damage_generic(&self, amount: f32) -> bool {
@@ -8400,6 +8415,20 @@ impl EntityBase for Player {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         self.damage_with_context(caller, amount, damage_type, position, source, cause)
+    }
+
+    fn damage_with_resolved_context(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: &ResolvedDamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        Player::damage_with_resolved_context(
+            self, caller, amount, damage_type, position, source, cause,
+        )
     }
 
     fn hurt_gear_slots(&self, gear: GearDamage) -> &'static [EquipmentSlot] {

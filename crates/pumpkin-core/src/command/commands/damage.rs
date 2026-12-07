@@ -8,7 +8,8 @@ use crate::command::argument_builder::{ArgumentBuilder, argument, command, liter
 use crate::command::argument_types::coordinates::vec3::Vec3ArgumentType;
 use crate::command::argument_types::core::float::FloatArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
-use crate::command::argument_types::resource::{DAMAGE_TYPE_ARGUMENT, ResourceArgument};
+use pumpkin_data::damage_type::ResolvedDamageType;
+use crate::command::argument_types::resource::{DAMAGE_TYPE_ARGUMENT, DamageTypeArgument};
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -51,12 +52,12 @@ impl CommandExecutor for DamageLocationExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let target = EntityArgumentType::get_entity(context, "target")?;
         let amount = FloatArgumentType::get(context, "amount")?;
-        let damage_type = ResourceArgument::get_damage_type(context, "damageType")?;
+        let damage_type = DamageTypeArgument::get_resolved(context, "damageType")?;
         let location =
             Vec3ArgumentType::get_coordinates(context, "location")?.resolve(&context.source);
 
         let success =
-            target.damage_with_context(&*target, amount, *damage_type, Some(location), None, None);
+            target.damage_with_resolved_context(&*target, amount, &damage_type, Some(location), None, None);
 
         send_damage_result(context, success, amount, target.get_display_name())
     }
@@ -77,12 +78,11 @@ impl CommandExecutor for DamageEntityExecutor {
         let amount = FloatArgumentType::get(context, "amount")?;
 
         let damage_type = match self.0 {
-            EntityMode::Basic => DamageType::GENERIC,
+            EntityMode::Basic => ResolvedDamageType::vanilla(DamageType::GENERIC),
             EntityMode::WithType | EntityMode::WithSource | EntityMode::WithSourceAndCause => {
-                *ResourceArgument::get_damage_type(context, "damageType")?
+                DamageTypeArgument::get_resolved(context, "damageType")?
             }
         };
-
         let source = match self.0 {
             EntityMode::WithSource | EntityMode::WithSourceAndCause => {
                 Some(EntityArgumentType::get_entity(context, "entity")?)
@@ -97,10 +97,10 @@ impl CommandExecutor for DamageEntityExecutor {
             EntityMode::Basic | EntityMode::WithType | EntityMode::WithSource => None,
         };
 
-        let success = target.damage_with_context(
+        let success = target.damage_with_resolved_context(
             &*target,
             amount,
-            damage_type,
+            &damage_type,
             None,
             source.as_ref().map(|e| e.as_ref() as &dyn EntityBase),
             cause.as_ref().map(|e| e.as_ref() as &dyn EntityBase),
@@ -123,7 +123,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 argument("amount", FloatArgumentType::with_min(0.0))
                     .executes(DamageEntityExecutor(EntityMode::Basic))
                     .then(
-                        argument("damageType", DAMAGE_TYPE_ARGUMENT.clone())
+                        argument("damageType", DAMAGE_TYPE_ARGUMENT)
                             .executes(DamageEntityExecutor(EntityMode::WithType))
                             .then(
                                 literal("at").then(

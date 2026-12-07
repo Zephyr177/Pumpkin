@@ -4,6 +4,7 @@ use std::sync::{
     atomic::{AtomicI32, AtomicU32, Ordering},
 };
 
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::{damage::DamageType, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{
@@ -329,18 +330,31 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn damage_with_context(
         &self,
-        _caller: &dyn EntityBase,
+        caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let damage_type = ResolvedDamageType::vanilla(damage_type);
+        self.damage_with_resolved_context(caller, amount, &damage_type, position, source, cause)
+    }
+
+    fn damage_with_resolved_context(
+        &self,
+        _caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: &ResolvedDamageType,
         _position: Option<Vector3<f64>>,
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
+        if self.entity.is_invulnerable_to(&damage_type.damage_type, cause) {
             return false;
         }
 
-        let mut event = crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+        let mut event = crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new_resolved(
             self.entity.entity_id,
             damage_type,
             amount,

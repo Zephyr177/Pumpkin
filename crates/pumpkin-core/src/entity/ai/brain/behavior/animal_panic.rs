@@ -96,7 +96,7 @@ impl Behavior for AnimalPanic {
     fn check_extra_start_conditions(&mut self, tick: &mut BrainTick<'_>) -> bool {
         tick.state
             .get(types::HURT_BY)
-            .is_some_and(|damage| damage.damage_type.has_tag(self.panic_causes))
+            .is_some_and(|damage| damage.damage_type.damage_type.has_tag(self.panic_causes))
             || tick.state.has_memory_value(types::IS_PANICKING.id())
     }
 

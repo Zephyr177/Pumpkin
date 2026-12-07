@@ -243,6 +243,9 @@ pub mod scoreboard;
 #[path = "generated/damage_type.rs"]
 pub mod damage;
 
+#[cfg(feature = "damage")]
+pub mod damage_type;
+
 #[cfg(feature = "fluid")]
 pub mod fluid;
 

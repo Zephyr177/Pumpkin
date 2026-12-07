@@ -28,6 +28,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use pumpkin_data::damage_type::ResolvedDamageType;
 use crate::world::game_event::GameEventContext;
 
 mod ai;
@@ -411,11 +412,12 @@ impl Mob for ArmadilloEntity {
     fn actually_hurt(
         &self,
         caller: &dyn EntityBase,
-        damage_type: DamageType,
+        damage_type: &ResolvedDamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
     ) {
+        let vanilla_damage_type = damage_type.damage_type;
         self.mob_entity.reset_love_ticks();
         self.mob_entity
             .living_entity
@@ -437,7 +439,7 @@ impl Mob for ArmadilloEntity {
             if self.can_stay_rolled_up() {
                 self.roll_up();
             }
-        } else if damage_type.has_tag(&tag::DamageType::MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES) {
+        } else if vanilla_damage_type.has_tag(&tag::DamageType::MINECRAFT_PANIC_ENVIRONMENTAL_CAUSES) {
             self.roll_out();
         }
     }
@@ -625,7 +627,7 @@ mod tests {
         for (armadillo, damage) in [(&killed, 100.0), (&hurt, 1.0)] {
             armadillo.actually_hurt(
                 armadillo.as_ref(),
-                DamageType::MOB_ATTACK,
+                &ResolvedDamageType::vanilla(DamageType::MOB_ATTACK),
                 Some(attacker.as_ref()),
                 Some(attacker.as_ref()),
                 damage,

@@ -1,3 +1,4 @@
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::damage::DamageType;
 use pumpkin_macros::{Event, cancellable};
 
@@ -11,8 +12,8 @@ pub struct EntityDamageEvent {
     /// The amount of damage taken.
     pub damage: f32,
 
-    /// The damage type.
-    pub damage_type: DamageType,
+    /// The damage type, including an owned datapack identity when dynamic.
+    pub damage_type: ResolvedDamageType,
 }
 
 impl EntityDamageEvent {
@@ -21,7 +22,21 @@ impl EntityDamageEvent {
         Self {
             entity_id,
             damage: damage_amount,
-            damage_type,
+            damage_type: ResolvedDamageType::vanilla(damage_type),
+            cancelled: false,
+        }
+    }
+
+    #[must_use]
+    pub fn new_resolved(
+        entity_id: i32,
+        damage_type: &ResolvedDamageType,
+        damage_amount: f32,
+    ) -> Self {
+        Self {
+            entity_id,
+            damage: damage_amount,
+            damage_type: damage_type.clone(),
             cancelled: false,
         }
     }

@@ -3,6 +3,7 @@ use crate::entity::player::statistics::StatisticCategory;
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl};
 use pumpkin_data::entity::EntityType;
@@ -721,16 +722,30 @@ impl EntityBase for ItemEntity {
 
     fn damage_with_context(
         &self,
-        _caller: &dyn EntityBase,
+        caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let damage_type = ResolvedDamageType::vanilla(damage_type);
+        self.damage_with_resolved_context(caller, amount, &damage_type, position, source, cause)
+    }
+
+    fn damage_with_resolved_context(
+        &self,
+        _caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: &ResolvedDamageType,
         _position: Option<Vector3<f64>>,
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let vanilla_damage_type = damage_type.damage_type;
         // Vanilla `ItemEntity.hurtServer`.
         let entity = &self.entity;
-        if entity.is_invulnerable_to(&damage_type, cause) {
+        if entity.is_invulnerable_to(&vanilla_damage_type, cause) {
             return false;
         }
         let world = entity.world.load_full();
@@ -744,13 +759,13 @@ impl EntityBase for ItemEntity {
             .item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .can_be_hurt_by(damage_type);
+            .can_be_hurt_by(vanilla_damage_type);
         if !can_be_hurt {
             return false;
         }
 
         let damage = match world.plugin_event(|| {
-            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new_resolved(
                 entity.entity_id,
                 damage_type,
                 amount,

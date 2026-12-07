@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use pumpkin_data::damage::{DamageEffects, DamageScaling, DamageType, DeathMessageType};
+use pumpkin_data::damage_type::ResolvedDamageType;
 use pumpkin_data::registry::RegistryEntryData;
 use pumpkin_nbt::{Nbt, NbtCompound};
 use serde::{Deserialize, Serialize};
@@ -122,7 +123,7 @@ pub struct DamageTypeEntry {
     pub id: String,
     pub numeric_id: u8,
     pub definition: DamageTypeDefinition,
-    pub damage_type: DamageType,
+    pub damage_type: ResolvedDamageType,
     pub nbt_data: Box<[u8]>,
 }
 
@@ -138,18 +139,34 @@ impl DamageTypeEntry {
 
 pub type DamageTypeRegistry = HashMap<String, DamageTypeEntry>;
 
-/// Encodes a `DamageTypeDefinition` into a `pumpkin_data::damage::DamageType`.
+/// Builds an owned damage type from a datapack definition.
 #[must_use]
-pub fn to_damage_type(numeric_id: u8, def: &DamageTypeDefinition) -> DamageType {
-    DamageType {
+pub fn to_damage_type(
+    numeric_id: u8,
+    resource_id: &str,
+    def: &DamageTypeDefinition,
+) -> ResolvedDamageType {
+    let vanilla_type = resource_id
+        .strip_prefix("minecraft:")
+        .and_then(DamageType::from_name);
+    let damage_type = DamageType {
         death_message_type: def
             .death_message_type
             .map_or(DeathMessageType::Default, Into::into),
         exhaustion: def.exhaustion,
         effects: def.effects.map(Into::into),
-        message_id: Box::leak(def.message_id.clone().into_boxed_str()),
+        message_id: vanilla_type.map_or(DamageType::GENERIC.message_id, |vanilla| {
+            vanilla.message_id
+        }),
         scaling: def.scaling.into(),
         id: numeric_id,
+    };
+    if vanilla_type.is_some_and(|vanilla| {
+        vanilla.id == numeric_id && vanilla.message_id == def.message_id
+    }) {
+        ResolvedDamageType::vanilla(damage_type)
+    } else {
+        ResolvedDamageType::custom(damage_type, resource_id, def.message_id.clone())
     }
 }
 
@@ -258,13 +275,16 @@ mod tests {
             Some(DeathMessageTypeWrapper::IntentionalGameDesign)
         );
 
-        let dt = to_damage_type(52, &def);
-        assert_eq!(dt.id, 52);
-        assert_eq!(dt.message_id, "bleed");
-        assert_eq!(dt.scaling, DamageScaling::WhenCausedByLivingNonPlayer);
-        assert_eq!(dt.effects, Some(DamageEffects::Burning));
+        let damage_type = to_damage_type(52, "custom:bleed", &def);
+        assert_eq!(damage_type.damage_type.id, 52);
+        assert_eq!(damage_type.message_id(), "bleed");
         assert_eq!(
-            dt.death_message_type,
+            damage_type.damage_type.scaling,
+            DamageScaling::WhenCausedByLivingNonPlayer
+        );
+        assert_eq!(damage_type.damage_type.effects, Some(DamageEffects::Burning));
+        assert_eq!(
+            damage_type.damage_type.death_message_type,
             DeathMessageType::IntentionalGameDesign
         );
     }
@@ -283,12 +303,15 @@ mod tests {
         assert_eq!(def.effects, None);
         assert_eq!(def.death_message_type, None);
 
-        let dt = to_damage_type(51, &def);
-        assert_eq!(dt.id, 51);
-        assert_eq!(dt.message_id, "simple");
-        assert_eq!(dt.scaling, DamageScaling::Never);
-        assert_eq!(dt.effects, None);
-        assert_eq!(dt.death_message_type, DeathMessageType::Default);
+        let damage_type = to_damage_type(51, "custom:simple", &def);
+        assert_eq!(damage_type.damage_type.id, 51);
+        assert_eq!(damage_type.message_id(), "simple");
+        assert_eq!(damage_type.damage_type.scaling, DamageScaling::Never);
+        assert_eq!(damage_type.damage_type.effects, None);
+        assert_eq!(
+            damage_type.damage_type.death_message_type,
+            DeathMessageType::Default
+        );
     }
 
     #[test]
@@ -380,7 +403,7 @@ mod tests {
             id: "custom:bleed".to_string(),
             numeric_id: 51,
             definition: bleed_def.clone(),
-            damage_type: to_damage_type(51, &bleed_def),
+            damage_type: to_damage_type(51, "custom:bleed", &bleed_def),
             nbt_data: vec![7, 8, 9].into_boxed_slice(),
         };
         custom.insert("custom:bleed".to_string(), bleed_entry);
@@ -397,7 +420,7 @@ mod tests {
             id: "minecraft:arrow".to_string(),
             numeric_id: 0,
             definition: arrow_def.clone(),
-            damage_type: to_damage_type(0, &arrow_def),
+            damage_type: to_damage_type(0, "minecraft:arrow", &arrow_def),
             nbt_data: vec![99, 99].into_boxed_slice(),
         };
         custom.insert("minecraft:arrow".to_string(), arrow_override);
@@ -416,8 +439,39 @@ mod tests {
     }
 
     #[test]
-    fn custom_damage_type_owns_its_message_id_until_dropped() -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::Arc;
+    fn canonical_vanilla_damage_type_keeps_its_builtin_identity() {
+        let definition = DamageTypeDefinition {
+            message_id: "arrow".to_string(),
+            scaling: DamageScalingWrapper::WhenCausedByLivingNonPlayer,
+            exhaustion: 0.1,
+            effects: None,
+            death_message_type: None,
+        };
+        let damage_type = to_damage_type(0, "minecraft:arrow", &definition);
+
+        assert_eq!(damage_type.damage_type, DamageType::ARROW);
+        assert_eq!(damage_type.message_id(), "arrow");
+        assert_eq!(damage_type.resource_id(), None);
+    }
+
+    #[test]
+    fn noncanonical_vanilla_id_pair_keeps_datapack_identity() {
+        let definition = DamageTypeDefinition {
+            message_id: "arrow".to_string(),
+            scaling: DamageScalingWrapper::WhenCausedByLivingNonPlayer,
+            exhaustion: 0.1,
+            effects: None,
+            death_message_type: None,
+        };
+        let damage_type = to_damage_type(0, "minecraft:cactus", &definition);
+
+        assert_eq!(damage_type.resource_id(), Some("minecraft:cactus"));
+        assert_eq!(damage_type.message_id(), "arrow");
+    }
+
+    #[test]
+    fn custom_damage_type_owns_its_message_id_until_dropped()
+    -> Result<(), Box<dyn std::error::Error>> {
 
         let definition = DamageTypeDefinition {
             message_id: "custom:bleed".to_string(),
@@ -426,18 +480,17 @@ mod tests {
             effects: None,
             death_message_type: None,
         };
-        let damage_type = to_damage_type(51, &definition);
-        let message_id = damage_type
-            .custom_message_id
-            .as_ref()
-            .ok_or("missing custom message id")?;
-        let weak_message_id = Arc::downgrade(message_id);
+        let damage_type = to_damage_type(51, "custom:bleed", &definition);
+        let identity = damage_type
+            .custom_identity()
+            .ok_or("missing custom damage identity")?;
+        let weak_identity = std::sync::Arc::downgrade(identity);
 
         drop(definition);
-        assert!(weak_message_id.upgrade().is_some());
+        assert!(weak_identity.upgrade().is_some());
         assert_eq!(damage_type.message_id(), "custom:bleed");
         drop(damage_type);
-        assert!(weak_message_id.upgrade().is_none());
+        assert!(weak_identity.upgrade().is_none());
         Ok(())
     }
 }

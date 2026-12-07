@@ -19,6 +19,7 @@ use std::sync::atomic::{
     Ordering::{Relaxed, SeqCst},
 };
 use tracing::warn;
+use pumpkin_data::damage_type::ResolvedDamageType;
 use uuid::Uuid;
 
 use super::experience_orb::ExperienceOrbEntity;
@@ -124,7 +125,7 @@ pub struct LivingEntity {
 
     last_hurt_by_mob: AtomicCell<Option<LastHurtByMob>>,
     last_hurt_by_mob_timestamp: AtomicI32,
-    last_damage_type: std::sync::Mutex<Option<DamageType>>,
+    last_damage_type: std::sync::Mutex<Option<ResolvedDamageType>>,
     /// Entity id of the last damage source's causing entity, 0 when it had none.
     last_damage_attacker: AtomicI32,
     last_damage_stamp: std::sync::atomic::AtomicI64,
@@ -3744,13 +3745,17 @@ impl LivingEntity {
 
     /// Forgotten after 40 ticks.
     pub fn get_last_damage_type(&self) -> Option<DamageType> {
-        self.get_last_damage_source()
-            .map(|(damage_type, _)| damage_type)
+        self.get_last_resolved_damage_source()
+            .map(|(damage_type, _)| damage_type.damage_type)
     }
 
-    /// Vanilla `getLastDamageSource`: the last damage type and the entity id of its causing
-    /// entity (0 when none), forgotten after 40 ticks.
+    /// Returns the last damage type and causing entity ID, forgotten after 40 ticks.
     pub fn get_last_damage_source(&self) -> Option<(DamageType, i32)> {
+        self.get_last_resolved_damage_source()
+            .map(|(damage_type, attacker_id)| (damage_type.damage_type, attacker_id))
+    }
+
+    pub fn get_last_resolved_damage_source(&self) -> Option<(ResolvedDamageType, i32)> {
         let stamp = self.last_damage_stamp.load(Ordering::Relaxed);
         let mut last = self
             .last_damage_type
@@ -3759,7 +3764,8 @@ impl LivingEntity {
         if self.entity.world.load().get_world_age() - stamp > 40 {
             *last = None;
         }
-        last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
+        last.clone()
+            .map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))
     }
 
     #[must_use]
@@ -4222,7 +4228,6 @@ impl LivingEntity {
         damage
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn damage_with_context(
         &self,
         caller: &dyn EntityBase,
@@ -4232,6 +4237,21 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let damage_type = ResolvedDamageType::vanilla(damage_type);
+        self.damage_with_resolved_context(caller, amount, &damage_type, position, source, cause)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn damage_with_resolved_context(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        resolved_damage_type: &ResolvedDamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let damage_type = resolved_damage_type.damage_type;
         let mut amount = amount;
 
         // Check invulnerability before applying damage
@@ -4247,9 +4267,9 @@ impl LivingEntity {
         amount = amount.max(0.0);
 
         let mut damage_event =
-            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new_resolved(
                 self.entity.entity_id,
-                damage_type,
+                resolved_damage_type,
                 amount,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
@@ -4402,7 +4422,7 @@ impl LivingEntity {
         *self
             .last_damage_type
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(damage_type);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resolved_damage_type.clone());
         self.last_damage_attacker.store(
             cause
                 .or(source)
@@ -4418,8 +4438,8 @@ impl LivingEntity {
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
         match caller.get_mob() {
-            Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
-            None => self.actually_hurt(caller, damage_type, source, cause, incoming),
+            Some(mob) => mob.actually_hurt(caller, resolved_damage_type, source, cause, incoming),
+            None => self.actually_hurt(caller, resolved_damage_type, source, cause, incoming),
         }
         let play_sound = took_full_damage && self.health.load() > 0.0;
 
@@ -4527,11 +4547,12 @@ impl LivingEntity {
     pub(crate) fn actually_hurt(
         &self,
         caller: &dyn EntityBase,
-        damage_type: DamageType,
+        resolved_damage_type: &ResolvedDamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
     ) {
+        let damage_type = resolved_damage_type.damage_type;
         let world = self.entity.world.load();
         let damage_after_armor =
             self.get_damage_after_armor_absorb(caller, damage, &damage_type, cause.or(source));
@@ -4620,7 +4641,7 @@ impl LivingEntity {
                     self.health.load() > 0.0 && !self.dead.load(Relaxed),
                     fall_distance,
                     fall_location,
-                    damage_type,
+                    resolved_damage_type.clone(),
                     effective_amount,
                     source,
                     cause,
@@ -4704,6 +4725,20 @@ impl EntityBase for LivingEntity {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         self.damage_with_context(caller, amount, damage_type, position, source, cause)
+    }
+
+    fn damage_with_resolved_context(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: &ResolvedDamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        LivingEntity::damage_with_resolved_context(
+            self, caller, amount, damage_type, position, source, cause,
+        )
     }
 
     fn tick_in_void(&self, dyn_self: &dyn EntityBase) {
