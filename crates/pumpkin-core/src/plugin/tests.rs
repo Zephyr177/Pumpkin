@@ -413,6 +413,7 @@ async fn resident_plugin_does_not_retain_its_server_through_context() {
         assert!(resident.loader_data.is_some());
     };
 
+    server.shutdown().await;
     let server_ref = Arc::downgrade(&server);
     drop(manager);
     drop(server);
