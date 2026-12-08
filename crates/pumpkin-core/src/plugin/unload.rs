@@ -40,6 +40,13 @@ impl Registrations {
     }
 }
 
+/// Groups the state that can keep a plugin library resident during unload.
+pub(super) struct LibraryReleaseConditions {
+    pub(super) command_dependencies: bool,
+    pub(super) command_lifetime: Arc<()>,
+    pub(super) children_unloading: bool,
+}
+
 /// Hands a plugin's library back to its loader once no command snapshot or registered callback
 /// can still run code from it.
 ///
@@ -55,9 +62,7 @@ pub(super) async fn release_library(
     instance: Option<Arc<dyn Plugin>>,
     loader: &Arc<dyn PluginLoader>,
     loader_data: Box<dyn Any + Send + Sync>,
-    command_dependencies: bool,
-    command_lifetime: Arc<()>,
-    children_unloading: bool,
+    conditions: LibraryReleaseConditions,
 ) -> Result<(), LoaderError> {
     // Loader keeps the library: untracked plugin work can still run its code. That may run
     // the loader's code too, so the loader stays held, as in `discard_loaded`
@@ -67,7 +72,7 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Ok(());
     }
-    if command_dependencies {
+    if conditions.command_dependencies {
         drop(registrations);
         drop(instance);
         warn!(
@@ -76,7 +81,7 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Err(LoaderError::CommandsResident);
     }
-    if children_unloading {
+    if conditions.children_unloading {
         drop(registrations);
         drop(instance);
         warn!("Plugins loaded by {name} are still unloading, keeping its library loaded");
@@ -90,7 +95,7 @@ pub(super) async fn release_library(
             || instance
                 .as_ref()
                 .is_some_and(|instance| Arc::strong_count(instance) > 1)
-            || Arc::strong_count(&command_lifetime) > 2
+            || Arc::strong_count(&conditions.command_lifetime) > 2
         {
             tokio::time::sleep(HANDLER_DRAIN_POLL).await;
         }
@@ -457,9 +462,11 @@ impl PluginManager {
                     instance,
                     &loader,
                     data,
-                    command_dependencies,
-                    command_lifetime,
-                    children_unloading,
+                    LibraryReleaseConditions {
+                        command_dependencies,
+                        command_lifetime,
+                        children_unloading,
+                    },
                 )
                 .await
             }

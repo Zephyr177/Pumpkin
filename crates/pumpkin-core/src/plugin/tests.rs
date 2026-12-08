@@ -11,6 +11,17 @@ where
     Box::new(move |context| Box::pin(f(context)))
 }
 
+struct TestCommandExecutor(i32);
+
+impl crate::command::node::CommandExecutor for TestCommandExecutor {
+    fn execute(
+        &self,
+        _: &crate::command::context::CommandContext<'_>,
+    ) -> pumpkin_command::node::CommandExecutorResult {
+        Ok(self.0)
+    }
+}
+
 struct Hooks {
     on_load: Hook,
     on_unload: Hook,
@@ -562,7 +573,7 @@ async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
     let loader = Arc::new(TestLoader::default());
     let use_new_shape = Arc::new(AtomicBool::new(false));
     let last_executor = Arc::new(SyncMutex::new(
-        None::<std::sync::Weak<dyn crate::command::CommandExecutor>>,
+        None::<std::sync::Weak<dyn crate::command::node::CommandExecutor>>,
     ));
     let load_shape = Arc::clone(&use_new_shape);
     let executor_slot = Arc::clone(&last_executor);
@@ -572,8 +583,8 @@ async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
             let use_new_shape = Arc::clone(&load_shape);
             let executor_slot = Arc::clone(&executor_slot);
             async move {
-                let executor: crate::command::Command =
-                    Arc::new(|_: &crate::command::CommandContext<'_>| Ok(1));
+                let executor: Arc<dyn crate::command::node::CommandExecutor> =
+                    Arc::new(TestCommandExecutor(1));
                 *executor_slot.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(Arc::downgrade(&executor));
                 let node = if use_new_shape.load(Ordering::SeqCst) {
@@ -669,8 +680,8 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
 
     let world = tempfile::tempdir().unwrap();
     let loader = Arc::new(TestLoader::default());
-    let first_executor: crate::command::Command =
-        Arc::new(|_: &crate::command::CommandContext<'_>| Ok(1));
+    let first_executor: Arc<dyn crate::command::node::CommandExecutor> =
+        Arc::new(TestCommandExecutor(1));
     let first_command = Arc::clone(&first_executor);
     let first = loader.add(
         "first",
@@ -689,8 +700,8 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
         }),
         ok(),
     );
-    let second_executor: crate::command::Command =
-        Arc::new(|_: &crate::command::CommandContext<'_>| Ok(2));
+    let second_executor: Arc<dyn crate::command::node::CommandExecutor> =
+        Arc::new(TestCommandExecutor(2));
     let second_command = Arc::clone(&second_executor);
     let second = loader.add(
         "second",
@@ -736,13 +747,10 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
         dispatcher.tree[command].meta.source.as_deref(),
         Some("first")
     );
-    assert!(Arc::ptr_eq(
-        &first_executor,
-        dispatcher.tree[command]
-            .command()
-            .as_ref()
-            .expect("first executor remains installed"),
-    ));
+    assert_eq!(
+        dispatcher.execute_input("shared", &crate::command::CommandSource::dummy()),
+        Ok(1)
+    );
     assert!(dispatcher.tree.get("other").is_none());
     assert!(dispatcher.tree.get("shared-alias").is_some());
     let registered_size = dispatcher.tree.size();
@@ -758,13 +766,10 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
         dispatcher.tree[command].meta.source.as_deref(),
         Some("first")
     );
-    assert!(Arc::ptr_eq(
-        &first_executor,
-        dispatcher.tree[command]
-            .command()
-            .as_ref()
-            .expect("first executor remains installed after second unload"),
-    ));
+    assert_eq!(
+        dispatcher.execute_input("shared", &crate::command::CommandSource::dummy()),
+        Ok(1)
+    );
     assert_eq!(dispatcher.tree.size(), registered_size);
     drop(dispatcher);
 
@@ -772,8 +777,7 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
     assert_eq!(server.command_dispatcher.load().tree.size(), baseline_size);
     server.shutdown().await;
 }
-/// `p`, which registers `child_loader` as its loader on its first load.
-
+// Plugin `p` registers `child_loader` on its first load.
 fn owner_of(loader: &TestLoader, child_loader: &Arc<TestLoader>) -> PathBuf {
     let child_loader = SyncMutex::new(Some(Arc::clone(child_loader)));
     loader.add(

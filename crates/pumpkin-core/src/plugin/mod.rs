@@ -33,7 +33,7 @@ pub mod permissions;
 mod reloading;
 mod unload;
 
-use unload::{UnloadGuard, release_library};
+use unload::{LibraryReleaseConditions, UnloadGuard, release_library};
 
 use crate::{
     LOGGER_IMPL,
@@ -1211,9 +1211,11 @@ impl PluginManager {
                             None,
                             &loader_clone,
                             data,
-                            command_dependencies,
-                            command_lifetime,
-                            children_unloading,
+                            LibraryReleaseConditions {
+                                command_dependencies,
+                                command_lifetime,
+                                children_unloading,
+                            },
                         )
                         .await;
                         if loader_clone.can_unload()

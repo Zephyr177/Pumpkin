@@ -114,7 +114,7 @@ impl Context {
                 .has_commands_from_source(&self.metadata.name)
     }
 
-    pub(crate) fn command_lifetime(&self) -> &Arc<()> {
+    pub(crate) const fn command_lifetime(&self) -> &Arc<()> {
         &self.command_lifetime
     }
 
