@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -23,7 +23,7 @@ use pumpkin_util::{
     PermissionLvl,
     permission::{Permission, PermissionManager},
 };
-use tracing::Level;
+use tracing::{Level, warn};
 
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -45,8 +45,10 @@ pub struct Context {
     pub logger: Arc<OnceLock<LoggerOption>>,
     /// Set when unload starts: handlers, services and loaders are refused from then on.
     closed: AtomicBool,
-    /// Set by a command registration: the tree keeps its code for good.
-    commands: AtomicBool,
+    /// Keeps the plugin library alive while an old command-tree snapshot remains in use.
+    command_lifetime: Arc<()>,
+    /// Number of child plugin libraries that still depend on this plugin's command loader.
+    command_dependencies: AtomicUsize,
     /// Set before unload's last sweep, after `on_unload`: commands and permissions are refused.
     /// A lock: sealing waits for a permission registration that is under way.
     sealed: RwLock<bool>,
@@ -76,7 +78,8 @@ impl Context {
             permission_manager,
             logger,
             closed: AtomicBool::new(false),
-            commands: AtomicBool::new(false),
+            command_lifetime: Arc::new(()),
+            command_dependencies: AtomicUsize::new(0),
             sealed: RwLock::new(false),
         }
     }
@@ -100,14 +103,36 @@ impl Context {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Library must stay loaded: the command tree holds its code.
-    pub(crate) fn mark_commands(&self) {
-        self.commands.store(true, Ordering::SeqCst);
+    /// Whether commands or retired command snapshots still require the plugin library.
+    #[must_use]
+    pub(crate) fn has_commands(&self) -> bool {
+        Arc::strong_count(&self.command_lifetime) > 1
+            || self
+                .server
+                .command_dispatcher
+                .load()
+                .has_commands_from_source(&self.metadata.name)
+    }
+
+    pub(crate) fn command_lifetime(&self) -> &Arc<()> {
+        &self.command_lifetime
+    }
+
+    pub(crate) fn mark_command_dependencies(&self) {
+        self.command_dependencies.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn release_command_dependency(&self) {
+        let _ = self.command_dependencies.fetch_update(
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+            |count| Some(count.saturating_sub(1)),
+        );
     }
 
     #[must_use]
-    pub(crate) fn has_commands(&self) -> bool {
-        self.commands.load(Ordering::SeqCst)
+    pub(crate) fn has_command_dependencies(&self) -> bool {
+        self.command_dependencies.load(Ordering::SeqCst) > 0
     }
 
     #[must_use]
@@ -248,14 +273,24 @@ impl Context {
                 source.has_permission(&full_permission_node)
             })));
 
+        let source = self.metadata.name.clone();
+        let lifetime = Arc::clone(&self.command_lifetime);
+        let command_name = node.meta.literal.to_string();
         self.server.command_dispatcher.rcu(|dispatcher| {
             // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
             if self.is_sealed() {
                 return Arc::clone(dispatcher);
             }
-            self.mark_commands();
+            let normalized = command_name.to_ascii_lowercase();
+            if dispatcher.tree.get(&normalized).is_some()
+                && !dispatcher.command_root_is_owned_by_source(&command_name, &source)
+            {
+                warn!(plugin = %source, command = %command_name, "Plugin command conflicts with an existing command");
+                return Arc::clone(dispatcher);
+            }
             let mut new_dispatcher = (**dispatcher).clone();
             new_dispatcher.register(node.clone());
+            new_dispatcher.retain_plugin_source_lifetime(source.clone(), Arc::clone(&lifetime));
             Arc::new(new_dispatcher)
         });
 
@@ -286,14 +321,27 @@ impl Context {
                 source.has_permission(&full_permission_node)
             })));
 
+        let source = self.metadata.name.clone();
+        let lifetime = Arc::clone(&self.command_lifetime);
+        let command_name = node.meta.literal.to_string();
         self.server.command_dispatcher.rcu(|dispatcher| {
             // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
             if self.is_sealed() {
                 return Arc::clone(dispatcher);
             }
-            self.mark_commands();
+            let normalized = command_name.to_ascii_lowercase();
+            let primary_conflict = dispatcher.tree.get(&normalized).is_some()
+                && !dispatcher.command_root_is_owned_by_source(&command_name, &source);
+            let alias_conflict = aliases.iter().any(|alias| {
+                dispatcher.command_alias_conflicts_with_source(alias, &command_name, &source)
+            });
+            if primary_conflict || alias_conflict {
+                warn!(plugin = %source, command = %command_name, "Plugin command conflicts with an existing command");
+                return Arc::clone(dispatcher);
+            }
             let mut new_dispatcher = (**dispatcher).clone();
             new_dispatcher.register_with_aliases(node.clone(), aliases);
+            new_dispatcher.retain_plugin_source_lifetime(source.clone(), Arc::clone(&lifetime));
             Arc::new(new_dispatcher)
         });
 
@@ -307,7 +355,7 @@ impl Context {
     pub fn unregister_command(&self, name: &str) {
         self.server.command_dispatcher.rcu(|dispatcher| {
             let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.deactivate_plugin_command_and_aliases(name);
+            new_dispatcher.remove_plugin_command_and_aliases(name, &self.metadata.name);
             Arc::new(new_dispatcher)
         });
 
@@ -318,7 +366,7 @@ impl Context {
         let source = self.metadata.name.clone();
         self.server.command_dispatcher.rcu(|dispatcher| {
             let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.deactivate_commands_from_source(&source);
+            new_dispatcher.remove_commands_from_source(&source);
             Arc::new(new_dispatcher)
         });
 

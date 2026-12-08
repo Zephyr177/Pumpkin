@@ -40,23 +40,23 @@ impl Registrations {
     }
 }
 
-/// Hands a plugin's library back to its loader once nothing runs its handlers, holds its
-/// services, or holds its instance.
+/// Hands a plugin's library back to its loader once no command snapshot or registered callback
+/// can still run code from it.
 ///
-/// `commands`: its commands stay in the command tree, the library is kept right away.
-/// `children_unloading`: plugins from its loaders still run, the library is kept right away.
-/// A loader without `can_unload` keeps it right away too, without an error.
+/// `command_dependencies`: child plugins still use this plugin's command-loader code.
+/// `children_unloading`: plugins from its loaders still run, so the library stays loaded.
+/// A loader without `can_unload` keeps the library too.
 ///
-/// Anything still running or held after `HANDLER_DRAIN_TIMEOUT` keeps the library
-/// loaded for good, releasing it would pull the code out from under that call. That is
-/// `LibraryInUse`.
+/// Anything still running or held after `HANDLER_DRAIN_TIMEOUT` keeps the library loaded.
+/// Releasing it would pull the code out from under that call or snapshot.
 pub(super) async fn release_library(
     name: &str,
     registrations: Registrations,
     instance: Option<Arc<dyn Plugin>>,
     loader: &Arc<dyn PluginLoader>,
     loader_data: Box<dyn Any + Send + Sync>,
-    commands: bool,
+    command_dependencies: bool,
+    command_lifetime: Arc<()>,
     children_unloading: bool,
 ) -> Result<(), LoaderError> {
     // Loader keeps the library: untracked plugin work can still run its code. That may run
@@ -67,12 +67,10 @@ pub(super) async fn release_library(
         keep_library(loader, loader_data);
         return Ok(());
     }
-    // Tree never drops nodes: executors and argument types run its code
-    // TODO: remove a plugin's nodes from the command tree after reload
-    if commands {
+    if command_dependencies {
         drop(registrations);
         drop(instance);
-        warn!("Plugin {name} registered commands, keeping its library loaded");
+        warn!("Plugin {name} backs commands registered by child plugins, keeping its library loaded");
         keep_library(loader, loader_data);
         return Err(LoaderError::CommandsResident);
     }
@@ -90,6 +88,7 @@ pub(super) async fn release_library(
             || instance
                 .as_ref()
                 .is_some_and(|instance| Arc::strong_count(instance) > 1)
+            || Arc::strong_count(&command_lifetime) > 2
         {
             tokio::time::sleep(HANDLER_DRAIN_POLL).await;
         }
@@ -103,7 +102,7 @@ pub(super) async fn release_library(
         loader.unload(loader_data).await
     } else {
         warn!(
-            "Plugin {name} still has event handlers, services or IPC calls in use, keeping its library loaded"
+            "Plugin {name} still has event handlers, services, command snapshots or IPC calls in use, keeping its library loaded"
         );
         keep_library(loader, loader_data);
         Err(LoaderError::LibraryInUse)
@@ -432,7 +431,7 @@ impl PluginManager {
         context.seal();
         context.unregister_commands();
         context.unregister_permissions();
-        self.pin_owner(&context, owner.as_deref());
+        let owner_command_dependency = self.pin_owner(&context, owner.as_deref());
 
         // The loader keeps the library, so the record stays as an inactive copy until restart
         if !loader.can_unload() {
@@ -448,20 +447,27 @@ impl PluginManager {
             .and_then(|p| p.loader_data.take());
         let unloaded = match loader_data {
             Some(data) => {
-                let commands = context.has_commands();
+                let command_dependencies = context.has_command_dependencies();
+                let command_lifetime = Arc::clone(context.command_lifetime());
                 release_library(
                     name,
                     registrations,
                     instance,
                     &loader,
                     data,
-                    commands,
+                    command_dependencies,
+                    command_lifetime,
                     children_unloading,
                 )
                 .await
             }
             None => Ok(()),
         };
+        if unloaded.is_ok()
+            && let Some(owner_context) = owner_command_dependency
+        {
+            owner_context.release_command_dependency();
+        }
 
         // Listed before the record goes, so a load that reserves the name next replaces the entry
         // instead of having it written over its own
@@ -491,19 +497,24 @@ impl PluginManager {
 
     /// Commands of a plugin from another plugin's loader run that plugin's code too.
     /// Called after `on_unload`, which can still register commands.
-    pub(super) fn pin_owner(&self, context: &Context, owner: Option<&str>) {
-        let Some(owner) = owner.filter(|_| context.has_commands()) else {
-            return;
-        };
+    pub(super) fn pin_owner(
+        &self,
+        context: &Context,
+        owner: Option<&str>,
+    ) -> Option<Arc<Context>> {
+        let owner = owner.filter(|_| context.has_commands())?;
         let plugins = self
             .plugins
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for plugin in plugins.iter().filter(|p| p.metadata.name == owner) {
-            if let Some(context) = &plugin.context {
-                context.mark_commands();
-            }
-        }
+        let owner_context = plugins
+            .iter()
+            .find(|plugin| plugin.metadata.name == owner)?
+            .context
+            .as_ref()
+            .map(Arc::clone)?;
+        owner_context.mark_command_dependencies();
+        Some(owner_context)
     }
 
     /// Unloads what `owner`'s loaders loaded: it can't run without them.

@@ -67,12 +67,12 @@ pub enum LoaderError {
     RuntimeError(String),
 
     #[error(
-        "Event handlers, services or IPC calls of the plugin are still in use, its library stays loaded until restart"
+        "Event handlers, services, command snapshots or IPC calls of the plugin are still in use, its library stays loaded until restart"
     )]
     LibraryInUse,
 
     #[error(
-        "Commands of the plugin stay in the command tree, its library stays loaded until restart"
+        "Commands registered by child plugins still depend on this plugin's code, which stays loaded until restart"
     )]
     CommandsResident,
 

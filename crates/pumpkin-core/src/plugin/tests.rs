@@ -553,7 +553,195 @@ async fn sealed_context_refuses_commands_and_permissions() {
     assert!(!server.permission_manager.registry.has_permission("a:late"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
+    use crate::command::argument_builder::{ArgumentBuilder, command, literal};
+    use std::sync::atomic::Ordering;
+
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let use_new_shape = Arc::new(AtomicBool::new(false));
+    let last_executor = Arc::new(SyncMutex::new(
+        None::<std::sync::Weak<dyn crate::command::CommandExecutor>>,
+    ));
+    let load_shape = Arc::clone(&use_new_shape);
+    let executor_slot = Arc::clone(&last_executor);
+    let path = loader.add(
+        "a",
+        hook(move |context| {
+            let use_new_shape = Arc::clone(&load_shape);
+            let executor_slot = Arc::clone(&executor_slot);
+            async move {
+                let executor: crate::command::Command = Arc::new(|_| Ok(1));
+                *executor_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some(Arc::downgrade(&executor));
+                let node = if use_new_shape.load(Ordering::SeqCst) {
+                    command("reload-command", "")
+                        .executes_arc(Arc::clone(&executor))
+                        .then(literal("fresh").executes_arc(Arc::clone(&executor)))
+                } else {
+                    command("reload-command", "")
+                        .executes_arc(Arc::clone(&executor))
+                        .then(
+                            literal("stale")
+                                .executes_arc(Arc::clone(&executor))
+                                .then(literal("descendant").executes_arc(Arc::clone(&executor))),
+                        )
+                };
+                context.register_command(node, "reload");
+                Ok(())
+            }
+        }),
+        ok(),
+    );
+    let server = test_server(&world, Arc::clone(&loader)).await;
+    let baseline_size = server.command_dispatcher.load().tree.size();
+    assert!(server.plugin_manager.try_load_plugin(&server, &path).await.is_ok());
+    let old_snapshot = server.command_dispatcher.load_full();
+    let old_executor = last_executor
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .expect("the plugin registered an executor");
+
+    use_new_shape.store(true, Ordering::SeqCst);
+    let unloading_server = Arc::clone(&server);
+    let unload = tokio::spawn(async move {
+        unloading_server.plugin_manager.unload_plugin("a").await
+    });
+    eventually(|| {
+        server
+            .command_dispatcher
+            .load()
+            .tree
+            .get("reload-command")
+            .is_none()
+    })
+    .await;
+    assert!(!unload.is_finished());
+    let old_root = old_snapshot
+        .tree
+        .get("reload-command")
+        .expect("an in-flight snapshot keeps its original tree");
+    let old_child = old_snapshot.tree.get_children(old_root.into())[0];
+    assert_eq!(old_snapshot.tree[old_child].name(), "stale");
+
+    drop(old_snapshot);
+    assert!(unload.await.unwrap().is_ok());
+    assert_eq!(loader.unloaded(), 1);
+    assert!(old_executor.upgrade().is_none());
+    assert_eq!(server.command_dispatcher.load().tree.size(), baseline_size);
+
+    assert!(server.plugin_manager.try_load_plugin(&server, &path).await.is_ok());
+    let dispatcher = server.command_dispatcher.load();
+    let root = dispatcher
+        .tree
+        .get("reload-command")
+        .expect("the reloaded plugin command is registered");
+    let child = dispatcher.tree.get_children(root.into())[0];
+    assert_eq!(dispatcher.tree[child].name(), "fresh");
+    assert_eq!(dispatcher.tree.size(), baseline_size + 2);
+    drop(dispatcher);
+
+    assert!(server.plugin_manager.unload_plugin("a").await.is_ok());
+    assert_eq!(loader.unloaded(), 2);
+    assert_eq!(server.command_dispatcher.load().tree.size(), baseline_size);
+    server.shutdown().await;
+}
+
+/// A conflicting plugin cannot remove another plugin's command.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
+    use crate::command::argument_builder::ArgumentBuilder;
+
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let first_executor: crate::command::Command = Arc::new(|_| Ok(1));
+    let first_command = Arc::clone(&first_executor);
+    let first = loader.add(
+        "first",
+        hook(move |context| {
+            let executor = Arc::clone(&first_command);
+            async move {
+                let aliases = ["shared-alias".to_string()];
+                context.register_command_with_aliases(
+                    crate::command::argument_builder::command("shared", "")
+                        .executes_arc(Arc::clone(&executor)),
+                    &aliases,
+                    "shared",
+                );
+                Ok(())
+            }
+        }),
+        ok(),
+    );
+    let second_executor: crate::command::Command = Arc::new(|_| Ok(2));
+    let second_command = Arc::clone(&second_executor);
+    let second = loader.add(
+        "second",
+        hook(move |context| {
+            let executor = Arc::clone(&second_command);
+            async move {
+                context.register_command(
+                    crate::command::argument_builder::command("shared", "")
+                        .executes_arc(Arc::clone(&executor)),
+                    "shared",
+                );
+                let aliases = ["shared-alias".to_string()];
+                context.register_command_with_aliases(
+                    crate::command::argument_builder::command("other", "")
+                        .executes_arc(executor),
+                    &aliases,
+                    "other",
+                );
+                Ok(())
+            }
+        }),
+        ok(),
+    );
+    let server = test_server(&world, Arc::clone(&loader)).await;
+    let baseline_size = server.command_dispatcher.load().tree.size();
+    assert!(server.plugin_manager.try_load_plugin(&server, &first).await.is_ok());
+    assert!(server.plugin_manager.try_load_plugin(&server, &second).await.is_ok());
+
+    let dispatcher = server.command_dispatcher.load();
+    let command = dispatcher.tree.get("shared").expect("first command exists");
+    assert_eq!(dispatcher.tree[command].meta.source.as_deref(), Some("first"));
+    assert!(Arc::ptr_eq(
+        &first_executor,
+        dispatcher.tree[command]
+            .command()
+            .as_ref()
+            .expect("first executor remains installed"),
+    ));
+    assert!(dispatcher.tree.get("other").is_none());
+    assert!(dispatcher.tree.get("shared-alias").is_some());
+    let registered_size = dispatcher.tree.size();
+    drop(dispatcher);
+
+    assert!(server.plugin_manager.unload_plugin("second").await.is_ok());
+    let dispatcher = server.command_dispatcher.load();
+    let command = dispatcher.tree.get("shared").expect("first command remains");
+    assert_eq!(dispatcher.tree[command].meta.source.as_deref(), Some("first"));
+    assert!(Arc::ptr_eq(
+        &first_executor,
+        dispatcher.tree[command]
+            .command()
+            .as_ref()
+            .expect("first executor remains installed after second unload"),
+    ));
+    assert_eq!(dispatcher.tree.size(), registered_size);
+    drop(dispatcher);
+
+    assert!(server.plugin_manager.unload_plugin("first").await.is_ok());
+    assert_eq!(server.command_dispatcher.load().tree.size(), baseline_size);
+    server.shutdown().await;
+}
 /// `p`, which registers `child_loader` as its loader on its first load.
+
 fn owner_of(loader: &TestLoader, child_loader: &Arc<TestLoader>) -> PathBuf {
     let child_loader = SyncMutex::new(Some(Arc::clone(child_loader)));
     loader.add(
@@ -661,7 +849,7 @@ async fn owner_unload_waits_for_a_failed_child_cleanup() {
     let child = child_loader.add(
         "c",
         hook(|context| async move {
-            // Its code stays in the tree, so p's library stays for good
+            // A failed load still removes its command registrations before unloading.
             context.register_command(
                 crate::command::argument_builder::command("late", ""),
                 "late",
@@ -698,7 +886,7 @@ async fn owner_unload_waits_for_a_failed_child_cleanup() {
     });
     started.notified().await;
 
-    // The child's commands pin p, so p's library must stay
+    // p waits until the child has removed its command nodes and unloaded its library.
     let unloading = Arc::clone(&server);
     let unload = tokio::spawn(async move { unloading.plugin_manager.unload_plugin("p").await });
     // Lets p's unload reach the child before its cleanup goes on
@@ -710,11 +898,8 @@ async fn owner_unload_waits_for_a_failed_child_cleanup() {
 
     finish.notify_one();
     let unload = unload.await;
-    assert!(
-        matches!(&unload, Ok(Err(e)) if e.is_library_in_use()),
-        "{unload:?}"
-    );
-    assert_eq!(loader.unloaded(), 0);
+    assert!(matches!(&unload, Ok(Ok(()))), "{unload:?}");
+    assert_eq!(loader.unloaded(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

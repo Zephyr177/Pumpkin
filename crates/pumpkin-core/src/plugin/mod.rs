@@ -1184,7 +1184,8 @@ impl PluginManager {
                     context.seal();
                     context.unregister_commands();
                     context.unregister_permissions();
-                    self_ref_clone.pin_owner(&context, owner.as_deref());
+                    let owner_command_dependency =
+                        self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
 
@@ -1202,17 +1203,25 @@ impl PluginManager {
 
                     // Library still in use: stays leaked, the name is free again anyway
                     if let Some(data) = loader_data {
-                        release_library(
+                        let command_dependencies = context.has_command_dependencies();
+                        let command_lifetime = Arc::clone(context.command_lifetime());
+                        let unloaded = release_library(
                             &plugin_name,
                             registrations,
                             None,
                             &loader_clone,
                             data,
-                            context.has_commands(),
+                            command_dependencies,
+                            command_lifetime,
                             children_unloading,
                         )
-                        .await
-                        .ok();
+                        .await;
+                        if loader_clone.can_unload()
+                            && unloaded.is_ok()
+                            && let Some(owner_context) = owner_command_dependency
+                        {
+                            owner_context.release_command_dependency();
+                        }
                     }
 
                     // Same states-then-plugins section as the reservation, so a new load of

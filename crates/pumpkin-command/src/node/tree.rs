@@ -87,6 +87,8 @@ pub struct Tree<S: CommandSource = DummySource> {
     /// Useful for redirecting.
     ids_map: FxHashMap<GlobalNodeId, NodeId>,
 
+    /// Lifetimes for plugin code referenced by commands in this tree.
+    source_lifetimes: FxHashMap<String, Arc<()>>,
     /// Cached mappings for each command.
     command_node_mappings: FxHashMap<String, CommandNodeId>,
 }
@@ -107,6 +109,7 @@ impl<S: CommandSource> Tree<S> {
         Self {
             nodes: vec![AttachedNode::Root(node)],
             ids_map,
+            source_lifetimes: FxHashMap::default(),
             command_node_mappings: FxHashMap::default(),
         }
     }
@@ -384,7 +387,7 @@ impl<S: CommandSource> Tree<S> {
         match redirect {
             Redirection::Root => Some(ROOT_NODE_ID),
             Redirection::Global(id) => self.ids_map.get(&id).copied(),
-            Redirection::Local(id) => (id.0 < self.size_nonzero()).then_some(id),
+            Redirection::Local(id) => (id.0 <= self.size_nonzero()).then_some(id),
         }
     }
 
@@ -397,6 +400,182 @@ impl<S: CommandSource> Tree<S> {
     /// Returns an iterator to all the nodes of this tree.
     pub fn iter(&self) -> std::slice::Iter<'_, AttachedNode<S>> {
         self.nodes.iter()
+    }
+
+    /// Keeps plugin code resident while any snapshot of this tree uses its commands.
+    pub fn retain_source_lifetime(&mut self, source: impl Into<String>, lifetime: Arc<()>) {
+        self.source_lifetimes.insert(source.into(), lifetime);
+    }
+
+    /// Removes every command registered by `source` and compacts the remaining nodes.
+    pub fn remove_commands_from_source(&mut self, source: &str) -> bool {
+        let roots = self
+            .get_root_children()
+            .into_iter()
+            .filter_map(|id| match &self[id] {
+                AttachedNode::Command(node) if node.meta.source.as_deref() == Some(source) => {
+                    Some(NodeId(id.0))
+                }
+                _ => None,
+            })
+            .collect();
+        self.remove_root_commands(roots)
+    }
+
+    /// Returns whether any root command belongs to `source`.
+    #[must_use]
+    pub fn has_commands_from_source(&self, source: &str) -> bool {
+        self.get_root_children().into_iter().any(|id| {
+            matches!(
+                &self[id],
+                AttachedNode::Command(node) if node.meta.source.as_deref() == Some(source)
+            )
+        })
+    }
+
+    /// Removes root commands whose names are in `names` and compacts the remaining nodes.
+    pub(crate) fn remove_commands_by_names(&mut self, names: &FxHashSet<String>) -> bool {
+        let roots = self
+            .get_root_children()
+            .into_iter()
+            .filter(|id| names.contains(&self[*id].name().to_ascii_lowercase()))
+            .map(NodeId::from)
+            .collect();
+        self.remove_root_commands(roots)
+    }
+
+    fn remove_root_commands(&mut self, mut roots: FxHashSet<NodeId>) -> bool {
+        let root_children = self
+            .get_root_children()
+            .into_iter()
+            .map(NodeId::from)
+            .collect::<Vec<_>>();
+        roots.retain(|root| root_children.contains(root));
+        if roots.is_empty() {
+            return false;
+        }
+
+        self.include_redirect_dependents(&mut roots, &root_children);
+        self.rebuild_without_roots(roots);
+        true
+    }
+
+    fn include_redirect_dependents(
+        &self,
+        roots: &mut FxHashSet<NodeId>,
+        root_children: &[NodeId],
+    ) {
+        let mut removed_nodes = FxHashSet::default();
+        loop {
+            removed_nodes.clear();
+            for root in roots.iter() {
+                self.collect_subtree(*root, &mut removed_nodes);
+            }
+
+            let dependents = root_children
+                .iter()
+                .copied()
+                .filter(|root| !roots.contains(root))
+                .filter(|root| {
+                    let mut branch = FxHashSet::default();
+                    self.collect_subtree(*root, &mut branch);
+                    branch.iter().any(|node| {
+                        self[*node].redirect().is_some_and(|redirect| {
+                            self.resolve(redirect)
+                                .is_some_and(|target| removed_nodes.contains(&target))
+                        })
+                    })
+                })
+                .collect::<Vec<_>>();
+            if dependents.is_empty() {
+                break;
+            }
+            roots.extend(dependents);
+        }
+    }
+
+    fn rebuild_without_roots(&mut self, roots: FxHashSet<NodeId>) {
+        let old = std::mem::replace(self, Self::new());
+        let mut rebuilt = Self::new();
+        rebuilt.nodes[0] = old.nodes[0].clone();
+        rebuilt.nodes[0].children_mut_ref().clear();
+        rebuilt.ids_map.clear();
+
+        let mut remapped = FxHashMap::default();
+        remapped.insert(ROOT_NODE_ID, ROOT_NODE_ID);
+        for (name, old_id) in old[ROOT_NODE_ID].children_ref() {
+            if roots.contains(old_id) {
+                continue;
+            }
+            let new_id = Self::copy_subtree(&old, &mut rebuilt, *old_id, &mut remapped);
+            rebuilt[ROOT_NODE_ID]
+                .children_mut_ref()
+                .insert(name.clone(), new_id);
+            rebuilt
+                .command_node_mappings
+                .insert(name.clone(), CommandNodeId(new_id.0));
+        }
+
+        for (old_id, new_id) in &remapped {
+            if let Some(Redirection::Local(target)) = old[*old_id].redirect() {
+                if let Some(target) = remapped.get(&target) {
+                    rebuilt[*new_id].set_redirect(Some(Redirection::Local(*target)));
+                }
+            }
+        }
+        for (global_id, old_id) in &old.ids_map {
+            if let Some(new_id) = remapped.get(old_id) {
+                rebuilt.ids_map.insert(*global_id, *new_id);
+            }
+        }
+
+        let active_sources = rebuilt
+            .get_root_children()
+            .into_iter()
+            .filter_map(|id| match &rebuilt[id] {
+                AttachedNode::Command(node) => node.meta.source.clone(),
+                _ => None,
+            })
+            .collect::<FxHashSet<_>>();
+        rebuilt.source_lifetimes = old
+            .source_lifetimes
+            .into_iter()
+            .filter(|(source, _)| active_sources.contains(source))
+            .collect();
+        *self = rebuilt;
+    }
+
+    fn collect_subtree(&self, node: NodeId, visited: &mut FxHashSet<NodeId>) {
+        if !visited.insert(node) {
+            return;
+        }
+        for child in self[node].children_ref().values() {
+            self.collect_subtree(*child, visited);
+        }
+    }
+
+    fn copy_subtree(
+        old: &Self,
+        rebuilt: &mut Self,
+        old_id: NodeId,
+        remapped: &mut FxHashMap<NodeId, NodeId>,
+    ) -> NodeId {
+        if let Some(new_id) = remapped.get(&old_id) {
+            return *new_id;
+        }
+
+        let mut node = old[old_id].clone();
+        let children = std::mem::take(node.children_mut_ref());
+        let new_id = rebuilt.add(node);
+        remapped.insert(old_id, new_id);
+
+        for (name, old_child) in children {
+            let new_child = Self::copy_subtree(old, rebuilt, old_child, remapped);
+            rebuilt[new_id]
+                .children_mut_ref()
+                .insert(name, new_child);
+        }
+        new_id
     }
 }
 
@@ -467,7 +646,7 @@ mod test {
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
     };
     use crate::argument_types::core::string::StringArgumentType;
-    use crate::node::attached::NodeId;
+    use crate::node::{Redirection, attached::NodeId};
     use crate::node::tree::{AmbiguityConsumer, Tree};
     use crate::source::DummySource;
 
@@ -566,5 +745,19 @@ mod test {
         tree.find_ambiguities(parent, &mut consumer);
 
         assert_eq!(consumer.inputs_received, 2);
+    }
+
+    #[test]
+    fn local_redirect_resolves_to_the_last_node() {
+        let mut tree = Tree::<DummySource>::new();
+        let target: NodeId = tree
+            .add_child_to_root(CommandArgumentBuilder::new("target", ""))
+            .into();
+
+        assert_eq!(tree.size_nonzero().get(), target.0.get());
+        assert_eq!(
+            tree.resolve(Redirection::Local(target)),
+            Some(target)
+        );
     }
 }

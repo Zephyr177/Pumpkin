@@ -6,7 +6,7 @@ use crate::errors::error_types::{
     DISPATCHER_UNKNOWN_COMMAND, LiteralCommandErrorType,
 };
 use crate::node::Redirection;
-use crate::node::attached::{CommandNodeId, NodeId};
+use crate::node::attached::{AttachedNode, CommandNodeId, NodeId};
 use crate::node::detached::CommandDetachedNode;
 use crate::node::tree::{NodeIdClassification, ROOT_NODE_ID, Tree};
 use crate::source::{CommandSource, DummySource, ReturnValue};
@@ -76,11 +76,6 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// configuration. A disabled command behaves as if it does not exist: it
     /// cannot be executed and is left out of listings and suggestions.
     disabled: FxHashSet<String>,
-
-    /// Commands whose plugin source is currently unloaded. These are kept
-    /// separate from configuration disables so loading the plugin again can
-    /// make its commands available without overriding server configuration.
-    inactive_plugin_commands: FxHashSet<String>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -103,7 +98,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
             tree,
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
-            inactive_plugin_commands: FxHashSet::default(),
         }
     }
 
@@ -119,43 +113,40 @@ impl<S: CommandSource> CommandDispatcher<S> {
         self.disabled.insert(Self::normalize_command_name(&name));
     }
 
-    /// Makes a plugin command unavailable until it is registered again.
-    fn deactivate_plugin_command(&mut self, name: impl AsRef<str>) {
-        self.inactive_plugin_commands
-            .insert(Self::normalize_command_name(name.as_ref()));
+    /// Associates plugin code with dispatcher snapshots that contain its commands.
+    pub fn retain_plugin_source_lifetime(&mut self, source: impl Into<String>, lifetime: Arc<()>) {
+        self.tree.retain_source_lifetime(source, lifetime);
     }
 
-    /// Makes a plugin command and its aliases unavailable until registration.
-    pub fn deactivate_plugin_command_and_aliases(&mut self, name: &str) {
+    /// Removes every command and alias registered by `source`.
+    pub fn remove_commands_from_source(&mut self, source: &str) -> bool {
+        self.tree.remove_commands_from_source(source)
+    }
+
+    /// Returns whether a root command belongs to `source`.
+    #[must_use]
+    pub fn has_commands_from_source(&self, source: &str) -> bool {
+        self.tree.has_commands_from_source(source)
+    }
+
+    /// Removes a command and any root aliases registered by `source`.
+    pub fn remove_plugin_command_and_aliases(&mut self, name: &str, source: &str) -> bool {
         let primary_name = self.primary_command_name(name);
-        for alias in self.tree_alias_names(&primary_name) {
-            self.deactivate_plugin_command(alias);
+        if !self.command_root_is_owned_by_source(&primary_name, source) {
+            return false;
         }
-        self.deactivate_plugin_command(primary_name);
-    }
-
-    /// Makes every root command registered by a plugin source unavailable.
-    pub fn deactivate_commands_from_source(&mut self, source: &str) {
-        let primary_names = self
-            .tree
-            .get_root_children()
+        let mut names = self
+            .tree_alias_names(&primary_name)
             .into_iter()
-            .filter_map(|node_id| {
-                let metadata = &self.tree[node_id].meta;
-                (metadata.source.as_deref() == Some(source)).then(|| metadata.literal.to_string())
-            })
-            .collect::<Vec<_>>();
-
-        for primary_name in primary_names {
-            self.deactivate_plugin_command_and_aliases(&primary_name);
-        }
+            .collect::<FxHashSet<_>>();
+        names.insert(primary_name);
+        self.tree.remove_commands_by_names(&names)
     }
 
-    /// Returns `true` if a command is disabled or its plugin is inactive.
+    /// Returns `true` if a command is disabled by server configuration.
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
         Self::contains_command_name(&self.disabled, name)
-            || Self::contains_command_name(&self.inactive_plugin_commands, name)
     }
 
     fn contains_command_name(commands: &FxHashSet<String>, name: &str) -> bool {
@@ -170,22 +161,51 @@ impl<S: CommandSource> CommandDispatcher<S> {
             || commands.contains(&format!("//{base_name}"))
     }
 
-    fn reactivate_plugin_command(&mut self, name: &str) {
-        let name = Self::normalize_command_name(name);
-        let base_name = name.trim_start_matches('/');
-        self.inactive_plugin_commands.remove(&name);
-        self.inactive_plugin_commands.remove(base_name);
-        self.inactive_plugin_commands
-            .remove(&format!("/{base_name}"));
-        self.inactive_plugin_commands
-            .remove(&format!("//{base_name}"));
-    }
-
     /// Returns `true` if a command (or alias) with the given name is registered
     /// on the node-based tree.
     #[must_use]
     pub fn has_command(&self, name: &str) -> bool {
         self.tree.get(name).is_some()
+    }
+
+    /// Returns whether a root command is directly registered by `source`.
+    #[must_use]
+    pub fn command_root_is_owned_by_source(&self, name: &str, source: &str) -> bool {
+        let Some(command) = self.tree.get(&Self::normalize_command_name(name)) else {
+            return false;
+        };
+        matches!(
+            &self.tree[NodeId::from(command)],
+            AttachedNode::Command(node) if node.meta.source.as_deref() == Some(source)
+        )
+    }
+
+    /// Returns whether `alias` exists but does not redirect to this source's primary command.
+    #[must_use]
+    pub fn command_alias_conflicts_with_source(
+        &self,
+        alias: &str,
+        primary: &str,
+        source: &str,
+    ) -> bool {
+        let alias = Self::normalize_command_name(alias);
+        let primary = Self::normalize_command_name(primary);
+        if alias == primary {
+            return false;
+        }
+        let Some(alias_id) = self.tree.get(&alias) else {
+            return false;
+        };
+        let Some(primary_id) = self.tree.get(&primary) else {
+            return true;
+        };
+        let alias_node: NodeId = alias_id.into();
+        let primary_node: NodeId = primary_id.into();
+        self.tree[alias_node]
+            .redirect()
+            .and_then(|redirect| self.tree.resolve(redirect))
+            != Some(primary_node)
+            || !self.command_root_is_owned_by_source(&primary, source)
     }
 
     /// Collects the names of every root-level alias that redirects to the command
@@ -250,15 +270,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Registers a command which can then be dispatched.
     /// Returns the local ID of the node attached to the tree.
     ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
+    /// Returned IDs identify nodes in this tree snapshot; a rebuilt dispatcher has its own IDs.
     pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
         let mut node = command_node.into();
         let name = Self::normalize_command_name(&node.meta.literal);
         node.meta.literal = name.clone().into();
         node.meta.literal_lowercase.clone_from(&name);
-        self.reactivate_plugin_command(&name);
         let main_node_id = self.tree.add_child_to_root(node);
 
         // For double-slash or slash-prefixed commands (e.g. //set or /set),
@@ -301,10 +318,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
     ///
     /// Behind the scenes, `redirect` and `executes_arc` calls are made
     /// for each provided alias. This method is for convenience.
-    ///
-    /// Note that, at least for now with this system, there is no way to
-    /// unregister a command. This is due to redirection to
-    /// potentially unregistered (freed) nodes.
+    /// Returned IDs identify nodes in this tree snapshot; a rebuilt dispatcher has its own IDs.
     pub fn register_with_aliases<Str: AsRef<str>>(
         &mut self,
         command_node: impl Into<CommandDetachedNode<S>>,
@@ -971,9 +985,11 @@ mod test {
     use crate::argument_types::core::integer::IntegerArgumentType;
     use crate::context::command_context::CommandContext;
     use crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND;
+    use crate::node::attached::NodeId;
     use crate::node::dispatcher::CommandDispatcher;
-    use crate::node::{CommandExecutor, CommandExecutorResult};
+    use crate::node::{CommandExecutor, CommandExecutorResult, Redirection};
     use crate::source::{CommandSource, DummySource};
+    use std::sync::Arc;
 
     #[test]
     fn unknown_command() {
@@ -1066,7 +1082,8 @@ mod test {
             Ok(1)
         );
 
-        dispatcher.deactivate_commands_from_source("test-plugin");
+        assert!(dispatcher.remove_commands_from_source("test-plugin"));
+        assert_eq!(dispatcher.tree.size(), 1);
         assert!(
             dispatcher
                 .execute_input("plugin-command", &source)
@@ -1081,7 +1098,8 @@ mod test {
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
         let registered_size = dispatcher.tree.size();
         for _ in 0..10 {
-            dispatcher.deactivate_commands_from_source("test-plugin");
+            assert!(dispatcher.remove_commands_from_source("test-plugin"));
+            assert_eq!(dispatcher.tree.size(), 1);
             dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
             assert_eq!(dispatcher.tree.size(), registered_size);
             assert_eq!(dispatcher.execute_input("plugin-command", &source), Ok(1));
@@ -1098,7 +1116,28 @@ mod test {
             vec!["plugin-alias"]
         );
 
-        dispatcher.deactivate_plugin_command_and_aliases("PLUGIN-ALIAS");
+        assert!(dispatcher.remove_commands_from_source("test-plugin"));
+        let changed = CommandArgumentBuilder::new("Plugin-Command", "A plugin command")
+            .with_source("test-plugin")
+            .executes(executor)
+            .then(
+                LiteralArgumentBuilder::new("replacement")
+                    .then(LiteralArgumentBuilder::new("leaf").executes(executor)),
+            );
+        dispatcher.register_with_aliases(changed, &["Plugin-Alias"]);
+        assert_eq!(dispatcher.tree.size(), 5);
+        assert_eq!(
+            dispatcher.execute_input("plugin-command replacement leaf", &source),
+            Ok(1)
+        );
+        assert!(
+            dispatcher
+                .execute_input("plugin-command nested", &source)
+                .is_err()
+        );
+
+        assert!(dispatcher.remove_plugin_command_and_aliases("PLUGIN-ALIAS", "test-plugin"));
+        assert_eq!(dispatcher.tree.size(), 1);
         assert!(
             dispatcher
                 .execute_input("plugin-command", &source)
@@ -1112,13 +1151,133 @@ mod test {
 
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
         dispatcher.disable_command("PLUGIN-COMMAND");
-        dispatcher.deactivate_commands_from_source("test-plugin");
+        assert!(dispatcher.remove_commands_from_source("test-plugin"));
         dispatcher.register_with_aliases(command(), &["Plugin-Alias"]);
         assert!(
             dispatcher
                 .execute_input("plugin-command", &source)
                 .is_err_and(|error| error.error_type == &DISPATCHER_UNKNOWN_COMMAND)
         );
+    }
+
+    #[test]
+    fn plugin_tree_snapshots_retain_callbacks_until_dropped() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: Arc<dyn CommandExecutor> = Arc::new(|_| Ok(7));
+        let executor_weak = Arc::downgrade(&executor);
+        let lifetime = Arc::new(());
+        let lifetime_weak = Arc::downgrade(&lifetime);
+        dispatcher.register(
+            CommandArgumentBuilder::new("plugin-command", "")
+                .with_source("test-plugin")
+                .executes_arc(Arc::clone(&executor)),
+        );
+        dispatcher.retain_plugin_source_lifetime("test-plugin", Arc::clone(&lifetime));
+        let old_snapshot = dispatcher.clone();
+        drop(executor);
+        drop(lifetime);
+
+        assert!(dispatcher.remove_commands_from_source("test-plugin"));
+        assert!(executor_weak.upgrade().is_some());
+        assert!(lifetime_weak.upgrade().is_some());
+        drop(old_snapshot);
+        assert!(executor_weak.upgrade().is_none());
+        assert!(lifetime_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn plugin_tree_compaction_remaps_surviving_local_redirects() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(42);
+        dispatcher.register(
+            CommandArgumentBuilder::new("plugin", "")
+                .with_source("test-plugin")
+                .then(LiteralArgumentBuilder::new("child")),
+        );
+        let target_id = dispatcher.register(
+            CommandArgumentBuilder::new("target", "").executes(executor),
+        );
+        let target_node: NodeId = target_id.into();
+        let core_id = dispatcher.register(
+            CommandArgumentBuilder::new("core", "")
+                .executes(executor)
+                .then(LiteralArgumentBuilder::new("nested")),
+        );
+        let core_node: NodeId = core_id.into();
+        let child = dispatcher.tree.get_children(core_node)[0];
+        dispatcher.tree[child].set_redirect(Some(Redirection::Local(target_node)));
+
+        assert!(dispatcher.remove_commands_from_source("test-plugin"));
+        let target_id = dispatcher.tree.get("target").expect("target command remains");
+        let target_node: NodeId = target_id.into();
+        let core_id = dispatcher.tree.get("core").expect("core command remains");
+        let core_node: NodeId = core_id.into();
+        let child = dispatcher.tree.get_children(core_node)[0];
+        assert_eq!(
+            dispatcher.tree[child].redirect(),
+            Some(Redirection::Local(target_node))
+        );
+        assert_eq!(
+            dispatcher.tree.resolve(Redirection::Local(target_node)),
+            Some(target_node)
+        );
+        assert_eq!(
+            dispatcher.execute_input("core nested", &DummySource::dummy()),
+            Ok(42)
+        );
+    }
+
+    #[test]
+    fn removing_plugin_command_also_removes_redirect_dependents() {
+        let mut dispatcher = CommandDispatcher::new();
+        let plugin_executor: Arc<dyn CommandExecutor> = Arc::new(|_| Ok(9));
+        let executor_weak = Arc::downgrade(&plugin_executor);
+        let plugin_id = dispatcher.register(
+            CommandArgumentBuilder::new("plugin", "")
+                .with_source("test-plugin")
+                .executes_arc(Arc::clone(&plugin_executor)),
+        );
+        drop(plugin_executor);
+        let plugin_node: NodeId = plugin_id.into();
+        let dependent_id = dispatcher.register(
+            CommandArgumentBuilder::new("dependent", "")
+                .then(LiteralArgumentBuilder::new("forward")),
+        );
+        let dependent_node: NodeId = dependent_id.into();
+        let child = dispatcher.tree.get_children(dependent_node)[0];
+        dispatcher.tree[child].set_redirect(Some(Redirection::Local(plugin_node)));
+
+        assert!(dispatcher.remove_commands_from_source("test-plugin"));
+        assert_eq!(dispatcher.tree.size(), 1);
+        assert!(!dispatcher.has_command("plugin"));
+        assert!(!dispatcher.has_command("dependent"));
+        assert!(executor_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn command_collisions_resolve_to_the_existing_root_owner() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        dispatcher.register_with_aliases(
+            CommandArgumentBuilder::new("shared", "")
+                .with_source("first")
+                .executes(executor),
+            &["shared-alias"],
+        );
+
+        assert!(dispatcher.command_root_is_owned_by_source("shared", "first"));
+        assert!(!dispatcher.command_root_is_owned_by_source("shared-alias", "first"));
+        assert!(!dispatcher.command_alias_conflicts_with_source(
+            "shared-alias",
+            "shared",
+            "first"
+        ));
+        assert!(dispatcher.command_alias_conflicts_with_source(
+            "shared-alias",
+            "other",
+            "second"
+        ));
+        assert!(dispatcher.command_alias_conflicts_with_source("shared", "other", "second"));
     }
 
     #[test]
