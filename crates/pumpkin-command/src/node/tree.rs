@@ -412,11 +412,9 @@ impl<S: CommandSource> Tree<S> {
         let roots = self
             .get_root_children()
             .into_iter()
-            .filter_map(|id| match &self[id] {
-                AttachedNode::Command(node) if node.meta.source.as_deref() == Some(source) => {
-                    Some(NodeId(id.0))
-                }
-                _ => None,
+            .filter_map(|command| {
+                let id = NodeId::from(command);
+                (self[command].meta.source.as_deref() == Some(source)).then_some(id)
             })
             .collect();
         self.remove_root_commands(roots)
@@ -425,12 +423,9 @@ impl<S: CommandSource> Tree<S> {
     /// Returns whether any root command belongs to `source`.
     #[must_use]
     pub fn has_commands_from_source(&self, source: &str) -> bool {
-        self.get_root_children().into_iter().any(|id| {
-            matches!(
-                &self[id],
-                AttachedNode::Command(node) if node.meta.source.as_deref() == Some(source)
-            )
-        })
+        self.get_root_children()
+            .iter()
+            .any(|id| self[*id].meta.source.as_deref() == Some(source))
     }
 
     /// Removes root commands whose names are in `names` and compacts the remaining nodes.
@@ -438,7 +433,9 @@ impl<S: CommandSource> Tree<S> {
         let roots = self
             .get_root_children()
             .into_iter()
-            .filter(|id| names.contains(&self[*id].name().to_ascii_lowercase()))
+            .filter(|command| {
+                names.contains(&self[*command].meta.literal.to_ascii_lowercase())
+            })
             .map(NodeId::from)
             .collect();
         self.remove_root_commands(roots)
@@ -460,11 +457,7 @@ impl<S: CommandSource> Tree<S> {
         true
     }
 
-    fn include_redirect_dependents(
-        &self,
-        roots: &mut FxHashSet<NodeId>,
-        root_children: &[NodeId],
-    ) {
+    fn include_redirect_dependents(&self, roots: &mut FxHashSet<NodeId>, root_children: &[NodeId]) {
         let mut removed_nodes = FxHashSet::default();
         loop {
             removed_nodes.clear();
@@ -532,10 +525,7 @@ impl<S: CommandSource> Tree<S> {
         let active_sources = rebuilt
             .get_root_children()
             .into_iter()
-            .filter_map(|id| match &rebuilt[id] {
-                AttachedNode::Command(node) => node.meta.source.clone(),
-                _ => None,
-            })
+            .filter_map(|command| rebuilt[command].meta.source.clone())
             .collect::<FxHashSet<_>>();
         rebuilt.source_lifetimes = old
             .source_lifetimes
@@ -571,9 +561,7 @@ impl<S: CommandSource> Tree<S> {
 
         for (name, old_child) in children {
             let new_child = Self::copy_subtree(old, rebuilt, old_child, remapped);
-            rebuilt[new_id]
-                .children_mut_ref()
-                .insert(name, new_child);
+            rebuilt[new_id].children_mut_ref().insert(name, new_child);
         }
         new_id
     }
@@ -584,12 +572,6 @@ impl<S: CommandSource> Index<NodeId> for Tree<S> {
 
     fn index(&self, index: NodeId) -> &Self::Output {
         &self.nodes[index.0.get() - 1]
-    }
-}
-
-impl<S: CommandSource> IndexMut<NodeId> for Tree<S> {
-    fn index_mut(&mut self, index: NodeId) -> &mut Self::Output {
-        &mut self.nodes[index.0.get() - 1]
     }
 }
 
@@ -646,8 +628,8 @@ mod test {
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
     };
     use crate::argument_types::core::string::StringArgumentType;
-    use crate::node::{Redirection, attached::NodeId};
     use crate::node::tree::{AmbiguityConsumer, Tree};
+    use crate::node::{Redirection, attached::NodeId};
     use crate::source::DummySource;
 
     #[test]
@@ -662,7 +644,6 @@ mod test {
 
         // Adding a node with children.
         tree.add_child_to_root(
-            // Each subcommand is a child.
             CommandArgumentBuilder::new("bar", "Another test command")
                 .then(LiteralArgumentBuilder::new("baz"))
                 .then(LiteralArgumentBuilder::new("qux")),
@@ -755,9 +736,6 @@ mod test {
             .into();
 
         assert_eq!(tree.size_nonzero().get(), target.0.get());
-        assert_eq!(
-            tree.resolve(Redirection::Local(target)),
-            Some(target)
-        );
+        assert_eq!(tree.resolve(Redirection::Local(target)), Some(target));
     }
 }

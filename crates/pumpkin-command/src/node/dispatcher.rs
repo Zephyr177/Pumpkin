@@ -1163,7 +1163,7 @@ mod test {
     #[test]
     fn plugin_tree_snapshots_retain_callbacks_until_dropped() {
         let mut dispatcher = CommandDispatcher::new();
-        let executor: Arc<dyn CommandExecutor> = Arc::new(|_| Ok(7));
+        let executor: Arc<dyn CommandExecutor> = Arc::new(|_: &CommandContext<'_>| Ok(7));
         let executor_weak = Arc::downgrade(&executor);
         let lifetime = Arc::new(());
         let lifetime_weak = Arc::downgrade(&lifetime);
@@ -1194,9 +1194,8 @@ mod test {
                 .with_source("test-plugin")
                 .then(LiteralArgumentBuilder::new("child")),
         );
-        let target_id = dispatcher.register(
-            CommandArgumentBuilder::new("target", "").executes(executor),
-        );
+        let target_id =
+            dispatcher.register(CommandArgumentBuilder::new("target", "").executes(executor));
         let target_node: NodeId = target_id.into();
         let core_id = dispatcher.register(
             CommandArgumentBuilder::new("core", "")
@@ -1208,7 +1207,10 @@ mod test {
         dispatcher.tree[child].set_redirect(Some(Redirection::Local(target_node)));
 
         assert!(dispatcher.remove_commands_from_source("test-plugin"));
-        let target_id = dispatcher.tree.get("target").expect("target command remains");
+        let target_id = dispatcher
+            .tree
+            .get("target")
+            .expect("target command remains");
         let target_node: NodeId = target_id.into();
         let core_id = dispatcher.tree.get("core").expect("core command remains");
         let core_node: NodeId = core_id.into();
@@ -1230,7 +1232,8 @@ mod test {
     #[test]
     fn removing_plugin_command_also_removes_redirect_dependents() {
         let mut dispatcher = CommandDispatcher::new();
-        let plugin_executor: Arc<dyn CommandExecutor> = Arc::new(|_| Ok(9));
+        let plugin_executor: Arc<dyn CommandExecutor> =
+            Arc::new(|_: &CommandContext<'_>| Ok(9));
         let executor_weak = Arc::downgrade(&plugin_executor);
         let plugin_id = dispatcher.register(
             CommandArgumentBuilder::new("plugin", "")
@@ -1267,16 +1270,8 @@ mod test {
 
         assert!(dispatcher.command_root_is_owned_by_source("shared", "first"));
         assert!(!dispatcher.command_root_is_owned_by_source("shared-alias", "first"));
-        assert!(!dispatcher.command_alias_conflicts_with_source(
-            "shared-alias",
-            "shared",
-            "first"
-        ));
-        assert!(dispatcher.command_alias_conflicts_with_source(
-            "shared-alias",
-            "other",
-            "second"
-        ));
+        assert!(!dispatcher.command_alias_conflicts_with_source("shared-alias", "shared", "first"));
+        assert!(dispatcher.command_alias_conflicts_with_source("shared-alias", "other", "second"));
         assert!(dispatcher.command_alias_conflicts_with_source("shared", "other", "second"));
     }
 

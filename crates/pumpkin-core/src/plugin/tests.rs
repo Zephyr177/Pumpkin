@@ -572,10 +572,9 @@ async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
             let use_new_shape = Arc::clone(&load_shape);
             let executor_slot = Arc::clone(&executor_slot);
             async move {
-                let executor: crate::command::Command = Arc::new(|_| Ok(1));
-                *executor_slot
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) =
+                let executor: crate::command::Command =
+                    Arc::new(|_: &crate::command::CommandContext<'_>| Ok(1));
+                *executor_slot.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(Arc::downgrade(&executor));
                 let node = if use_new_shape.load(Ordering::SeqCst) {
                     command("reload-command", "")
@@ -598,7 +597,13 @@ async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
     );
     let server = test_server(&world, Arc::clone(&loader)).await;
     let baseline_size = server.command_dispatcher.load().tree.size();
-    assert!(server.plugin_manager.try_load_plugin(&server, &path).await.is_ok());
+    assert!(
+        server
+            .plugin_manager
+            .try_load_plugin(&server, &path)
+            .await
+            .is_ok()
+    );
     let old_snapshot = server.command_dispatcher.load_full();
     let old_executor = last_executor
         .lock()
@@ -608,9 +613,8 @@ async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
 
     use_new_shape.store(true, Ordering::SeqCst);
     let unloading_server = Arc::clone(&server);
-    let unload = tokio::spawn(async move {
-        unloading_server.plugin_manager.unload_plugin("a").await
-    });
+    let unload =
+        tokio::spawn(async move { unloading_server.plugin_manager.unload_plugin("a").await });
     eventually(|| {
         server
             .command_dispatcher
@@ -634,7 +638,13 @@ async fn plugin_reload_reclaims_changed_command_shapes_after_snapshots_drain() {
     assert!(old_executor.upgrade().is_none());
     assert_eq!(server.command_dispatcher.load().tree.size(), baseline_size);
 
-    assert!(server.plugin_manager.try_load_plugin(&server, &path).await.is_ok());
+    assert!(
+        server
+            .plugin_manager
+            .try_load_plugin(&server, &path)
+            .await
+            .is_ok()
+    );
     let dispatcher = server.command_dispatcher.load();
     let root = dispatcher
         .tree
@@ -659,7 +669,8 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
 
     let world = tempfile::tempdir().unwrap();
     let loader = Arc::new(TestLoader::default());
-    let first_executor: crate::command::Command = Arc::new(|_| Ok(1));
+    let first_executor: crate::command::Command =
+        Arc::new(|_: &crate::command::CommandContext<'_>| Ok(1));
     let first_command = Arc::clone(&first_executor);
     let first = loader.add(
         "first",
@@ -678,7 +689,8 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
         }),
         ok(),
     );
-    let second_executor: crate::command::Command = Arc::new(|_| Ok(2));
+    let second_executor: crate::command::Command =
+        Arc::new(|_: &crate::command::CommandContext<'_>| Ok(2));
     let second_command = Arc::clone(&second_executor);
     let second = loader.add(
         "second",
@@ -692,8 +704,7 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
                 );
                 let aliases = ["shared-alias".to_string()];
                 context.register_command_with_aliases(
-                    crate::command::argument_builder::command("other", "")
-                        .executes_arc(executor),
+                    crate::command::argument_builder::command("other", "").executes_arc(executor),
                     &aliases,
                     "other",
                 );
@@ -704,12 +715,27 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
     );
     let server = test_server(&world, Arc::clone(&loader)).await;
     let baseline_size = server.command_dispatcher.load().tree.size();
-    assert!(server.plugin_manager.try_load_plugin(&server, &first).await.is_ok());
-    assert!(server.plugin_manager.try_load_plugin(&server, &second).await.is_ok());
+    assert!(
+        server
+            .plugin_manager
+            .try_load_plugin(&server, &first)
+            .await
+            .is_ok()
+    );
+    assert!(
+        server
+            .plugin_manager
+            .try_load_plugin(&server, &second)
+            .await
+            .is_ok()
+    );
 
     let dispatcher = server.command_dispatcher.load();
     let command = dispatcher.tree.get("shared").expect("first command exists");
-    assert_eq!(dispatcher.tree[command].meta.source.as_deref(), Some("first"));
+    assert_eq!(
+        dispatcher.tree[command].meta.source.as_deref(),
+        Some("first")
+    );
     assert!(Arc::ptr_eq(
         &first_executor,
         dispatcher.tree[command]
@@ -724,8 +750,14 @@ async fn unloading_a_conflicting_plugin_preserves_the_existing_command_owner() {
 
     assert!(server.plugin_manager.unload_plugin("second").await.is_ok());
     let dispatcher = server.command_dispatcher.load();
-    let command = dispatcher.tree.get("shared").expect("first command remains");
-    assert_eq!(dispatcher.tree[command].meta.source.as_deref(), Some("first"));
+    let command = dispatcher
+        .tree
+        .get("shared")
+        .expect("first command remains");
+    assert_eq!(
+        dispatcher.tree[command].meta.source.as_deref(),
+        Some("first")
+    );
     assert!(Arc::ptr_eq(
         &first_executor,
         dispatcher.tree[command]

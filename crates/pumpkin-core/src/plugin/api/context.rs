@@ -123,11 +123,11 @@ impl Context {
     }
 
     pub(crate) fn release_command_dependency(&self) {
-        let _ = self.command_dependencies.fetch_update(
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-            |count| Some(count.saturating_sub(1)),
-        );
+        let _ =
+            self.command_dependencies
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                    Some(count.saturating_sub(1))
+                });
     }
 
     #[must_use]

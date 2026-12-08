@@ -70,7 +70,9 @@ pub(super) async fn release_library(
     if command_dependencies {
         drop(registrations);
         drop(instance);
-        warn!("Plugin {name} backs commands registered by child plugins, keeping its library loaded");
+        warn!(
+            "Plugin {name} backs commands registered by child plugins, keeping its library loaded"
+        );
         keep_library(loader, loader_data);
         return Err(LoaderError::CommandsResident);
     }
@@ -497,11 +499,7 @@ impl PluginManager {
 
     /// Commands of a plugin from another plugin's loader run that plugin's code too.
     /// Called after `on_unload`, which can still register commands.
-    pub(super) fn pin_owner(
-        &self,
-        context: &Context,
-        owner: Option<&str>,
-    ) -> Option<Arc<Context>> {
+    pub(super) fn pin_owner(&self, context: &Context, owner: Option<&str>) -> Option<Arc<Context>> {
         let owner = owner.filter(|_| context.has_commands())?;
         let plugins = self
             .plugins
