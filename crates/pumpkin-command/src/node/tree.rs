@@ -408,6 +408,7 @@ impl<S: CommandSource> Tree<S> {
     }
 
     /// Removes every command registered by `source` and compacts the remaining nodes.
+    /// All existing tree-local node IDs are invalidated by compaction.
     pub fn remove_commands_from_source(&mut self, source: &str) -> bool {
         let roots = self
             .get_root_children()
@@ -433,9 +434,7 @@ impl<S: CommandSource> Tree<S> {
         let roots = self
             .get_root_children()
             .into_iter()
-            .filter(|command| {
-                names.contains(&self[*command].meta.literal.to_ascii_lowercase())
-            })
+            .filter(|command| names.contains(&self[*command].meta.literal.to_ascii_lowercase()))
             .map(NodeId::from)
             .collect();
         self.remove_root_commands(roots)
@@ -572,6 +571,12 @@ impl<S: CommandSource> Index<NodeId> for Tree<S> {
 
     fn index(&self, index: NodeId) -> &Self::Output {
         &self.nodes[index.0.get() - 1]
+    }
+}
+
+impl<S: CommandSource> IndexMut<NodeId> for Tree<S> {
+    fn index_mut(&mut self, index: NodeId) -> &mut Self::Output {
+        &mut self.nodes[index.0.get() - 1]
     }
 }
 

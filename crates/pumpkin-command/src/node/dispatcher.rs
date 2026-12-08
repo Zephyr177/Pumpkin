@@ -1232,8 +1232,7 @@ mod test {
     #[test]
     fn removing_plugin_command_also_removes_redirect_dependents() {
         let mut dispatcher = CommandDispatcher::new();
-        let plugin_executor: Arc<dyn CommandExecutor> =
-            Arc::new(|_: &CommandContext<'_>| Ok(9));
+        let plugin_executor: Arc<dyn CommandExecutor> = Arc::new(|_: &CommandContext<'_>| Ok(9));
         let executor_weak = Arc::downgrade(&plugin_executor);
         let plugin_id = dispatcher.register(
             CommandArgumentBuilder::new("plugin", "")
