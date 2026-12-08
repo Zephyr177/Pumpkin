@@ -452,7 +452,7 @@ impl<S: CommandSource> Tree<S> {
         }
 
         self.include_redirect_dependents(&mut roots, &root_children);
-        self.rebuild_without_roots(roots);
+        self.rebuild_without_roots(&roots);
         true
     }
 
@@ -486,8 +486,8 @@ impl<S: CommandSource> Tree<S> {
         }
     }
 
-    fn rebuild_without_roots(&mut self, roots: FxHashSet<NodeId>) {
-        let old = std::mem::replace(self, Self::new());
+    fn rebuild_without_roots(&mut self, roots: &FxHashSet<NodeId>) {
+        let old = std::mem::take(self);
         let mut rebuilt = Self::new();
         rebuilt.nodes[0] = old.nodes[0].clone();
         rebuilt.nodes[0].children_mut_ref().clear();
@@ -509,10 +509,10 @@ impl<S: CommandSource> Tree<S> {
         }
 
         for (old_id, new_id) in &remapped {
-            if let Some(Redirection::Local(target)) = old[*old_id].redirect() {
-                if let Some(target) = remapped.get(&target) {
-                    rebuilt[*new_id].set_redirect(Some(Redirection::Local(*target)));
-                }
+            if let Some(Redirection::Local(target)) = old[*old_id].redirect()
+                && let Some(target) = remapped.get(&target)
+            {
+                rebuilt[*new_id].set_redirect(Some(Redirection::Local(*target)));
             }
         }
         for (global_id, old_id) in &old.ids_map {
