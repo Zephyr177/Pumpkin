@@ -1194,8 +1194,10 @@ mod test {
                 .with_source("test-plugin")
                 .then(LiteralArgumentBuilder::new("child")),
         );
-        let target_id =
-            dispatcher.register(CommandArgumentBuilder::new("target", "").executes(executor));
+        let target_id = dispatcher.register(
+            CommandArgumentBuilder::new("target", "")
+                .then(LiteralArgumentBuilder::new("run").executes(executor)),
+        );
         let target_node: NodeId = target_id.into();
         let core_id = dispatcher.register(
             CommandArgumentBuilder::new("core", "")
@@ -1224,7 +1226,7 @@ mod test {
             Some(target_node)
         );
         assert_eq!(
-            dispatcher.execute_input("core nested", &DummySource::dummy()),
+            dispatcher.execute_input("core nested run", &DummySource::dummy()),
             Ok(42)
         );
     }
