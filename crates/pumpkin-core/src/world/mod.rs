@@ -1531,6 +1531,37 @@ impl World {
         }
     }
 
+    /// Spawns `minecraft:trail` particles with their destination, color, and duration.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the particle packet fields"
+    )]
+    pub(crate) fn spawn_trail_particle(
+        &self,
+        position: Vector3<f64>,
+        offset: Vector3<f32>,
+        max_speed: f32,
+        particle_count: i32,
+        target: Vector3<f64>,
+        color: i32,
+        duration: i32,
+    ) {
+        let Some(data) = encode_trail_particle_data(target, color, duration) else {
+            return;
+        };
+        let packet = CParticle::new(
+            false,
+            false,
+            position,
+            offset,
+            max_speed,
+            particle_count,
+            VarInt(i32::from(pumpkin_data::particle::Particle::Trail.to_id())),
+            &data,
+        );
+        self.broadcast_packet_all(&packet);
+    }
+
     /// Spawns `minecraft:block` particles textured like the given block state.
     pub fn spawn_block_particle(
         &self,
@@ -9003,6 +9034,16 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
     nbt
 }
 
+fn encode_trail_particle_data(target: Vector3<f64>, color: i32, duration: i32) -> Option<Vec<u8>> {
+    let mut data = Vec::with_capacity(33);
+    data.extend_from_slice(&target.x.to_be_bytes());
+    data.extend_from_slice(&target.y.to_be_bytes());
+    data.extend_from_slice(&target.z.to_be_bytes());
+    data.extend_from_slice(&color.to_be_bytes());
+    VarInt(duration).encode(&mut data).ok()?;
+    Some(data)
+}
+
 #[cfg(test)]
 mod tests {
     use pumpkin_data::{
@@ -9016,7 +9057,8 @@ mod tests {
 
     use super::{
         NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
-        merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
+        encode_trail_particle_data, merge_entity_records, natural_spawn_chunk_count,
+        spawn_list_for_tick,
     };
 
     fn force_test_chunk(world: &super::World) {
@@ -9030,6 +9072,51 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+    }
+
+    #[test]
+    fn trail_particle_options_match_vanilla_wire_format() {
+        use std::io::{Cursor, Read};
+
+        use pumpkin_data::particle::Particle;
+        use pumpkin_protocol::{ClientPacket, VarInt, java::client::play::CParticle};
+        use pumpkin_util::{math::vector3::Vector3, version::JavaMinecraftVersion};
+
+        let target = Vector3::new(1.0, 2.0, 3.0);
+        let color = 0x00FC_7812;
+        let duration = 20;
+        let data = encode_trail_particle_data(target, color, duration).unwrap();
+        assert_eq!(
+            data,
+            vec![
+                0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x40, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x78, 0x12,
+                0x14,
+            ]
+        );
+
+        let particle_id = VarInt(i32::from(Particle::Trail.to_id()));
+        let packet = CParticle::new(
+            false,
+            false,
+            Vector3::new(4.0, 5.0, 6.0),
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            1,
+            particle_id,
+            &data,
+        );
+        let mut bytes = Vec::new();
+        packet
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .unwrap();
+
+        let mut cursor = Cursor::new(bytes.as_slice());
+        assert_eq!(VarInt::decode(&mut cursor).unwrap(), particle_id);
+        let mut actual_data = vec![0; data.len()];
+        cursor.read_exact(&mut actual_data).unwrap();
+        assert_eq!(actual_data, data);
+        assert_eq!(bytes.len() - cursor.position() as usize, 52);
     }
 
     #[tokio::test]
